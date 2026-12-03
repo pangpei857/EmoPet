@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox,QCheckBox,QComboBox,QDoubleSpinB
     QHBoxLayout,QLabel,QLayout,QPushButton,QScrollArea,QSizePolicy,QSpinBox,QVBoxLayout,QWidget,QGroupBox)
 
 from .perception import BrowCalibration, ReminderPolicy, VisionSettings, ReminderGate, FeedbackEvent
-from .vision_behavior import BrowSignal, BehaviorTracker, head_down
+from .vision_behavior import BrowSignal, BehaviorTracker, VisualCueTracker, head_down
 from .face_tracking import FaceDiagnostics
 from .vision_profiles import BODY_LINKS, BODY_POINT_MIN_SCORE, DEFAULT_VISION_PROFILE, VISION_PROFILES
 
@@ -133,6 +133,7 @@ class CameraPanel(QWidget):
     feedback_requested=Signal(object)
     behavior_ready=Signal(object)
     presence_changed=Signal(object)
+    visual_cues_ready=Signal(object)
 
     def __init__(self,controller,settings=None,context=None,parent=None,gate=None):
         super().__init__(parent)
@@ -140,17 +141,18 @@ class CameraPanel(QWidget):
         self.context=context or (lambda:(False,True))
         self.policy=ReminderPolicy(self.settings);self.calibration=None
         self.brow_signal=BrowSignal(self.settings);self.behaviors=BehaviorTracker(self.settings)
+        self.visual_cues=VisualCueTracker(self.settings)
         self._calibration_mode='neutral';self._announced=set();self._presence_key=None
         self.face_diagnostics=FaceDiagnostics()
         self.gate=gate or ReminderGate()
         self._last_notice_at=0.;self._video_mode=False
         self._observation=None;self._last_preview_at=None;self._preview_fps=0.;self._preview_delay=0.
         self._last_diagnostics_at=0.
-        self.setWindowTitle('雨衣皮卡丘 · 视觉陪伴')
+        self.setWindowTitle('猫咪 · 视觉陪伴')
         self.setObjectName('panel');self.resize(970,680);self.setMinimumSize(860,620)
         outer=QVBoxLayout(self);outer.setContentsMargins(22,20,22,20);outer.setSpacing(13)
         title=QLabel('视觉陪伴');title.setObjectName('title');outer.addWidget(title)
-        subtitle=QLabel('画面只在本机处理，不保存视频。开启后，皮卡丘会留意手机与眉部变化。')
+        subtitle=QLabel('画面只在本机处理，不保存视频。开启后，猫咪会留意手机与眉部变化。')
         subtitle.setObjectName('muted');subtitle.setWordWrap(True);outer.addWidget(subtitle)
         devices=QHBoxLayout()
         self.devices=QComboBox();self.devices.setMinimumWidth(230)
@@ -202,9 +204,13 @@ class CameraPanel(QWidget):
         self.phone=QCheckBox('手机提醒');self.phone.setChecked(self.settings.phone_enabled)
         self.care=QCheckBox('眉部关怀');self.care.setChecked(self.settings.care_enabled)
         self.head=QCheckBox('持续低头关怀（需先校准学习姿态）');self.head.setChecked(self.settings.head_enabled)
+        self.confused=QCheckBox('多源困惑关怀（结合微表情/托腮/停顿）');self.confused.setChecked(self.settings.confused_enabled)
+        self.distracted=QCheckBox('注意力偏移提醒（结合转头/困倦/窗口）');self.distracted.setChecked(self.settings.distracted_enabled)
         self.record=QCheckBox('记录学习行为摘要');self.record.setChecked(self.settings.record_behaviors)
         self.focus_only=QCheckBox('仅在专注计时中提醒');self.focus_only.setChecked(self.settings.focus_only)
-        form.addRow(self.phone);form.addRow(self.care);form.addRow(self.head);form.addRow(self.focus_only);form.addRow(self.record)
+        form.addRow(self.phone);form.addRow(self.care);form.addRow(self.head)
+        form.addRow(self.confused);form.addRow(self.distracted)
+        form.addRow(self.focus_only);form.addRow(self.record)
         self.learning_mode=QComboBox()
         for label,key in [('电脑学习','computer'),('纸质阅读 / 写题','paper'),('电脑与纸质混合','mixed')]:self.learning_mode.addItem(label,key)
         self.learning_mode.setCurrentIndex(self.learning_mode.findData(self.settings.learning_mode))
@@ -247,7 +253,7 @@ class CameraPanel(QWidget):
         self.notice=QLabel('等待开启。你可以随时关闭摄像头或暂停提醒。');self.notice.setWordWrap(True)
         self.notice.setStyleSheet('background:#FFF2CD;border-radius:8px;padding:10px;color:#71501D;')
         outer.addWidget(self.notice)
-        for control in (self.phone,self.care,self.head,self.focus_only,self.record):control.toggled.connect(self.save_settings)
+        for control in (self.phone,self.care,self.head,self.confused,self.distracted,self.focus_only,self.record):control.toggled.connect(self.save_settings)
         self.learning_mode.currentIndexChanged.connect(self.save_settings)
         self.model_profile.currentIndexChanged.connect(self.save_settings)
         for control in (self.phone_duration,self.care_duration,self.cooldown,self.brow):control.valueChanged.connect(self.save_settings)
@@ -319,12 +325,13 @@ class CameraPanel(QWidget):
         s=self.settings
         s.phone_enabled=self.phone.isChecked();s.care_enabled=self.care.isChecked();s.focus_only=self.focus_only.isChecked()
         s.head_enabled=self.head.isChecked();s.learning_mode=self.learning_mode.currentData()
+        s.confused_enabled=self.confused.isChecked();s.distracted_enabled=self.distracted.isChecked()
         s.model_profile=self.model_profile.currentData()
         if s.record_behaviors!=self.record.isChecked():self.flush_behaviors();self.reset_behaviors()
         s.record_behaviors=self.record.isChecked()
         s.phone_seconds=self.phone_duration.value();s.care_seconds=self.care_duration.value()
         s.cooldown_seconds=self.cooldown.value();s.brow_threshold=self.brow.value()
-        self.policy.reset_evidence();self.brow_signal.reset();self.settings_changed.emit(s.as_dict())
+        self.policy.reset_evidence();self.brow_signal.reset();self.visual_cues.reset();self.settings_changed.emit(s.as_dict())
         self.update_baseline_label();self.update_diagnostics(force=True)
 
     def set_mirror(self,checked):self.preview.mirrored=checked;self.preview.update()
@@ -361,7 +368,7 @@ class CameraPanel(QWidget):
             if self.settings.record_behaviors:self.behavior_ready.emit(event)
 
     def reset_behaviors(self):
-        self.behaviors.reset();self.brow_signal.reset();self._announced.clear();self._presence_key=None
+        self.behaviors.reset();self.brow_signal.reset();self.visual_cues.reset();self._announced.clear();self._presence_key=None
         self.policy.reset_evidence()
 
     def reminder_result(self,event,delivered):
@@ -403,7 +410,8 @@ class CameraPanel(QWidget):
         gate=self.gate;now=gate.clock()
         self.snooze.setText('恢复提醒' if gate.snoozed else '暂停提醒 10 分钟')
         parts=[]
-        for label,deadline in [('全部提醒',gate.snooze_until),('手机提醒',gate.phone_until),('眉部关怀',gate.care_until),('低头关怀',gate.head_until)]:
+        for label,deadline in [('全部提醒',gate.snooze_until),('手机提醒',gate.phone_until),('眉部关怀',gate.care_until),
+                               ('低头关怀',gate.head_until),('困惑关怀',gate.confused_until),('分心提醒',gate.distracted_until)]:
             if deadline>now:parts.append(f'{label}暂停，剩余 {max(1,round((deadline-now)/60))} 分钟')
         self.pause_status.setText('\n'.join(parts))
         self.update_diagnostics()
@@ -446,6 +454,7 @@ class CameraPanel(QWidget):
                 else:
                     s.baseline=value;s.baseline_noise=calibration.noise
                     s.neutral_yaw=calibration.median_feature('yaw');s.neutral_pitch=calibration.median_feature('pitch')
+                    s.neutral_roll=calibration.median_feature('roll')
                     s.neutral_geometry=calibration.median_feature('brow_geometry')
                     s.frown_baseline=None;s.frown_geometry=None
                     self.calibrate_frown.setEnabled(True)
@@ -459,6 +468,8 @@ class CameraPanel(QWidget):
             self.update_diagnostics()
             return
         o=self.brow_signal.apply(o);self._observation=o;self.preview.observation=o
+        cues=self.visual_cues.update(o)
+        if not self._video_mode:self.visual_cues_ready.emit(cues)
         paused=self.gate.snoozed
         focus_active,visible=self.context()
         self._emit_behavior_updates(o,focus_active)
@@ -566,7 +577,15 @@ class CameraPanel(QWidget):
         down=head_down(o,s)
         head_reason='请先校准学习姿态' if s.neutral_pitch is None else '头部姿态无法判断' if down is None else '持续低头（不等于分心）' if down else '相对学习姿态正常'
         presence={'present':'在位','away':'离位','unknown':'无法判断'}[self.behaviors.state]
-        self.diagnostics.setText(f'手机提醒：{reason("phone")}\n眉部关怀：{reason("care")}\n头部：{head_reason}\n工位：{presence} · {self.behaviors.reason}')
+        cues=self.visual_cues.latest
+        extra_cues=[]
+        if cues.hand_face_seconds>=1.:extra_cues.append(f'托腮/扶额 {cues.hand_face_seconds:.0f}s')
+        if cues.head_turn_seconds>=2.:extra_cues.append(f'侧头偏离 {cues.head_turn_seconds:.0f}s')
+        if cues.yaw_switches_30s>=2:extra_cues.append(f'近期张望 {cues.yaw_switches_30s}次')
+        if cues.perclos_30s>=.2:extra_cues.append(f'闭眼占比 {cues.perclos_30s:.0%}')
+        elif cues.yawn_count_120s>=1:extra_cues.append(f'哈欠 {cues.yawn_count_120s}次')
+        cue_line='\n细粒度线索：'+(' · '.join(extra_cues) if extra_cues else f'微表情 {cues.expression_score:.2f}（平稳）')
+        self.diagnostics.setText(f'手机提醒：{reason("phone")}\n眉部关怀：{reason("care")}\n头部：{head_reason}\n工位：{presence} · {self.behaviors.reason}{cue_line}')
 
     def closeEvent(self,event):
         self.controller.stop();self.preview.clear();self.calibration=None

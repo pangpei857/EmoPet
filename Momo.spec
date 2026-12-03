@@ -18,7 +18,7 @@ model_datas = [(str(Path('assets/models')/name),'assets/models') for name in mod
 
 a = Analysis(
     ['main.py'], pathex=[], binaries=mp_binaries+camera_binaries,
-    datas=[('assets/raincoat-reference.png','assets')]+model_datas+mp_datas+camera_datas+copy_metadata('mediapipe')+copy_metadata('onnxruntime'),
+    datas=[('assets/cat-animations','assets/cat-animations')]+model_datas+mp_datas+camera_datas+copy_metadata('mediapipe')+copy_metadata('onnxruntime'),
     hiddenimports=mp_hidden+camera_hidden,
     hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=['torch','torchvision','ultralytics','IPython','pytest','tkinter'],
     noarchive=False, optimize=0,
@@ -34,6 +34,6 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [], exclude_binaries=True, name='Momo',
     debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
-    console=False, disable_windowed_traceback=False, icon='assets/pikachu.ico',
+    console=False, disable_windowed_traceback=False, icon='assets/cat.ico',
 )
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='Momo')

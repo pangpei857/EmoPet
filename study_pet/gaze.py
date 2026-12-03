@@ -1,8 +1,8 @@
 """Continuous eye direction in character coordinates, including outside the window."""
 import math
 
-EYE_MID_X = 306.75 * 280 / 736
-EYE_MID_Y = 365.75 * 300 / 800
+EYE_MID_X = 129.0
+EYE_MID_Y = 100.0
 
 
 def gaze_direction(x: float, y: float) -> tuple[float, float]:

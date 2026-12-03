@@ -16,19 +16,47 @@ from PySide6.QtCore import QObject, Qt, Signal, Slot
 
 MODEL_PATH = Path(__file__).resolve().parents[1] / 'assets' / 'models' / 'yamnet.tflite'
 WINDOW_SECONDS = 0.975
-HOP_SECONDS = 0.48
 COMPETING_LABELS = (
     'Speech', 'Child speech, kid speaking', 'Speech synthesizer',
     'Hubbub, speech noise, speech babble', 'Singing', 'Music',
     'Breathing', 'Wheeze', 'Snoring', 'Sniff', 'Cough', 'Throat clearing',
-    'Sneeze', 'Computer keyboard', 'Wind', 'Silence',
+    'Sneeze', 'Laughter', 'Computer keyboard', 'Wind', 'Silence',
 )
+STRONG_COMPETITORS = tuple(label for label in COMPETING_LABELS if label not in
+    {'Breathing', 'Wheeze', 'Sniff', 'Wind', 'Silence'})
+HOP_SECONDS = 0.25
 
 
 @dataclass(frozen=True)
 class SighCandidate:
     timestamp: float
     score: float
+    acoustic_ok: bool = True
+    playback_active: bool = False
+
+
+@dataclass(frozen=True)
+class AcousticCue:
+    rms: float
+    crest_factor: float
+    zcr: float
+    spectral_flatness: float
+    breath_like: bool
+
+
+def acoustic_sigh_profile(samples, rate, noise_floor=0.003):
+    """Cheap physical rejection; the classifier still decides what sound it is."""
+    x=np.asarray(samples,dtype=np.float32).reshape(-1)
+    if not x.size or rate<=0 or not np.isfinite(x).all():return AcousticCue(0.,0.,0.,0.,False)
+    rms=float(np.sqrt(np.mean(x*x)));crest=float(np.max(np.abs(x))/max(rms,1e-8))
+    zcr=float(np.mean(np.signbit(x[1:])!=np.signbit(x[:-1]))) if x.size>1 else 0.
+    spectrum=np.abs(np.fft.rfft(x*np.hanning(x.size)))**2
+    freq=np.fft.rfftfreq(x.size,1/rate)
+    band=spectrum[(freq>=500)&(freq<=3500)]
+    flatness=float(np.exp(np.mean(np.log(band+1e-12)))/(np.mean(band)+1e-12)) if band.size else 0.
+    okay=(usable_signal(x) and rms>=max(0.003,noise_floor*1.5) and crest<=9.
+          and 0.015<=zcr<=0.7 and flatness>=0.025)
+    return AcousticCue(rms,crest,zcr,flatness,bool(okay))
 
 
 def usable_signal(samples):
@@ -50,10 +78,25 @@ class SighGate:
         self._previous = None
         self._in_event = False
 
-    def observe(self, scores, timestamp):
+    def observe(self, scores, timestamp, *, acoustic=None, playback_active=False, sensitivity='balanced'):
         score = scores.get('Sigh', 0.0)
-        competitor = max(scores.get(label, 0.0) for label in COMPETING_LABELS)
-        if not (0.45 <= score <= 1.0 and score >= competitor + 0.12):
+        strong=max(scores.get(label,0.) for label in STRONG_COMPETITORS)
+        breathing=scores.get('Breathing',0.)
+        if acoustic is not None and not acoustic.breath_like:
+            self.interrupt();return None
+        if playback_active:
+            positive=score>=0.65 and score>=strong+0.22 and score>=breathing+0.05
+        elif sensitivity=='sensitive' and acoustic is not None:
+            positive=(score>=0.32 and score+0.35*breathing>=0.48
+                      and score>=strong+0.12)
+        elif sensitivity=='conservative':
+            positive=score>=0.55 and score>=max(strong,breathing)+0.18
+        elif acoustic is not None:
+            positive=(score>=0.43 and score>=strong+0.12
+                      and score+0.2*breathing>=0.50)
+        else:
+            positive=score>=0.45 and score>=strong+0.12 and score>=breathing+0.12
+        if not (positive and score<=1.0):
             self.interrupt()
             return None
         previous = self._previous
@@ -66,7 +109,7 @@ class SighGate:
         self._in_event = True
         if timestamp - self._last_emission >= 15.0:
             self._last_emission = timestamp
-            return SighCandidate(timestamp, min(score, previous.score))
+            return SighCandidate(timestamp, min(score, previous.score),True,playback_active)
         return None
 
 
@@ -109,7 +152,7 @@ def _input_format(sounddevice):
     raise RuntimeError('Unsupported microphone input format')
 
 
-def _listen(stop, report):
+def _listen(stop, report, *, sensitivity='balanced', playback_probe=None):
     """Run on a worker; the PortAudio callback only moves bounded PCM chunks."""
     try:
         import sounddevice
@@ -118,7 +161,10 @@ def _listen(stop, report):
         report('error', '音频感知无法加载本地模型。请检查程序安装。')
         return
 
-    chunks = Queue(maxsize=8)
+    from .playback_meter import PlaybackMeter
+    meter=PlaybackMeter()
+    probe=playback_probe or meter.peak
+    chunks = Queue(maxsize=5)  # 0.5 s at the 0.1 s callback block size.
     interrupted = Event()
 
     def captured(data, _frames, _clock_info, status):
@@ -140,6 +186,8 @@ def _listen(stop, report):
         hop_frames = round(rate * HOP_SECONDS)
         samples = np.empty(0, dtype=np.float32)
         gate = SighGate()
+        noise_floor=0.003;last_probe=-math.inf;last_playback=-math.inf;playback_state=None
+        meter.start()
         try:
             with sounddevice.RawInputStream(samplerate=rate, channels=channels, dtype='float32',
                                             blocksize=round(rate * 0.1), callback=captured):
@@ -169,12 +217,27 @@ def _listen(stop, report):
                     block = np.frombuffer(data, dtype=np.float32).reshape(-1, channels)
                     mono = block[:, 0] if channels == 1 else block.mean(axis=1)
                     samples = np.concatenate((samples, mono))
+                    if samples.size>round(rate*1.5):
+                        samples=samples[-round(rate*1.5):];gate.interrupt()
                     if samples.size < window_frames:
                         continue
                     window = samples[:window_frames]
                     samples = samples[hop_frames:]
-                    scores = model.scores(window, rate) if usable_signal(window) else {}
-                    candidate = gate.observe(scores, timestamp)
+                    now=time.monotonic()
+                    if now-last_probe>=0.25:
+                        last_probe=now
+                        try:peak=probe()
+                        except (OSError,RuntimeError,ValueError):peak=None
+                        if peak is not None and peak>=0.08:last_playback=now
+                    playback_active=now-last_playback<=1.
+                    if playback_active!=playback_state:
+                        playback_state=playback_active;report('playback',playback_active)
+                    acoustic=acoustic_sigh_profile(window,rate,noise_floor)
+                    if acoustic.rms<max(.03,noise_floor*2.) and acoustic.crest_factor<6.:
+                        noise_floor=.98*noise_floor+.02*max(.001,acoustic.rms)
+                    scores=model.scores(window,rate) if acoustic.breath_like else {}
+                    candidate=gate.observe(scores,timestamp,acoustic=acoustic,
+                        playback_active=playback_active,sensitivity=sensitivity)
                     if candidate and not stop.is_set() and not interrupted.is_set():
                         report('candidate', candidate)
         except (sounddevice.PortAudioError, OSError, RuntimeError, ValueError):
@@ -182,6 +245,7 @@ def _listen(stop, report):
     except (sounddevice.PortAudioError, OSError, RuntimeError, ValueError):
         report('error', '找不到可用麦克风。请检查设备和 Windows 麦克风权限。')
     finally:
+        meter.close()
         model.close()
 
 
@@ -192,16 +256,20 @@ class AudioSensing(QObject):
     _worker_message = Signal(int, str, object)
     MAX_CANDIDATE_AGE_SECONDS = 2.0
 
-    def __init__(self, parent=None, *, listener=None):
+    def __init__(self, parent=None, *, listener=None, playback_probe=None, sensitivity='balanced'):
         super().__init__(parent)
         self.status = '音频感知已关闭'
-        self._listener = listener or _listen
+        self.sensitivity=sensitivity if sensitivity in {'conservative','balanced','sensitive'} else 'balanced'
+        self.playback_probe=playback_probe
+        self._listener = listener or (lambda stop,report:_listen(stop,report,
+            sensitivity=self.sensitivity,playback_probe=self.playback_probe))
         self._wanted = False
         self._closed = False
         self._failed = False
         self._serial = 0
         self._thread = None
         self._stop = None
+        self._playback_active=False
         self._worker_message.connect(self._handle_message, Qt.ConnectionType.QueuedConnection)
 
     def update(self, *, enabled, studying, inhibited=False):
@@ -228,6 +296,11 @@ class AudioSensing(QObject):
         if self.status != value:
             self.status = value
             self.status_changed.emit(value)
+
+    def set_sensitivity(self,value):
+        if value not in {'conservative','balanced','sensitive'} or value==self.sensitivity:return
+        self.sensitivity=value
+        if self._stop is not None:self._stop.set()
 
     def _start(self):
         self._serial += 1
@@ -270,12 +343,19 @@ class AudioSensing(QObject):
         if self._stop.is_set() or not self._wanted:
             return
         if kind == 'listening':
-            self._set_status('本地音频感知中 · 实验性叹气候选')
+            self._set_status(self._listening_status())
+        elif kind=='playback':
+            self._playback_active=bool(data);self._set_status(self._listening_status())
         elif kind == 'error':
             self._failed = True
             self._set_status(data)
         elif kind == 'candidate' and 0 <= time.monotonic() - data.timestamp <= self.MAX_CANDIDATE_AGE_SECONDS:
+            self._set_status(self._listening_status()+' · 最近记录到叹气候选')
             self.candidate.emit(data)
+
+    def _listening_status(self):
+        label={'conservative':'保守','balanced':'均衡','sensitive':'灵敏'}[self.sensitivity]
+        return '本地音频感知中 · 灵敏度：'+label+(' · 检测到电脑外放，已提高门槛' if self._playback_active else '')
 
     def shutdown(self):
         self._closed = True

@@ -1,7 +1,7 @@
 """Learning rounds and reminder responses, without attention scores."""
 from datetime import date,timedelta
 
-from PySide6.QtCore import Qt,QTimer,Signal,QDate
+from PySide6.QtCore import Qt,QTimer,Signal,QDate,QSignalBlocker
 from PySide6.QtWidgets import (QAbstractItemView,QCheckBox,QComboBox,QDateEdit,QGridLayout,QHBoxLayout,QHeaderView,QLabel,QMenu,
     QPlainTextEdit,QPushButton,QTableWidget,QTableWidgetItem,QTabWidget,QVBoxLayout,QWidget)
 
@@ -30,7 +30,7 @@ class HistoryPanel(QWidget):
         self.before_refresh=before_refresh or (lambda:None)
         self.can_control=can_control or (lambda event:True)
         self._sessions=[];self._reminders=[]
-        self.setWindowTitle('雨衣皮卡丘 · 学习记录');self.setObjectName('panel')
+        self.setWindowTitle('猫咪 · 学习记录');self.setObjectName('panel')
         self.resize(1000,700);self.setMinimumSize(680,480)
         outer=QVBoxLayout(self);outer.setContentsMargins(24,22,24,20);outer.setSpacing(12)
         header=QHBoxLayout();title=QLabel('学习记录');title.setObjectName('title');header.addWidget(title);header.addStretch()
@@ -41,6 +41,8 @@ class HistoryPanel(QWidget):
         self.example_button=QPushButton('发送示例提醒');menu=QMenu(self)
         menu.addAction('示例：手机提醒',lambda:self.sample_requested.emit('phone'))
         menu.addAction('示例：眉部关怀',lambda:self.sample_requested.emit('care'))
+        menu.addAction('示例：困惑关怀',lambda:self.sample_requested.emit('confused'))
+        menu.addAction('示例：分心提醒',lambda:self.sample_requested.emit('distracted'))
         self.example_button.setMenu(menu);header.addWidget(self.example_button);outer.addLayout(header)
         cards=QHBoxLayout();self.time_card=QLabel();self.round_card=QLabel();self.reminder_card=QLabel()
         for card in (self.time_card,self.round_card,self.reminder_card):
@@ -148,13 +150,25 @@ class HistoryPanel(QWidget):
 
     @staticmethod
     def fill(table,rows,values,selected_id=None):
-        table.blockSignals(True);table.setRowCount(len(rows));selection=-1
-        for row,record in enumerate(rows):
-            for column,text in enumerate(values(record)):
-                item=QTableWidgetItem(str(text));item.setToolTip(str(text));table.setItem(row,column,item)
-            if record['id']==selected_id:selection=row
-        if rows:table.selectRow(selection if selection>=0 else 0)
-        table.blockSignals(False)
+        with QSignalBlocker(table):
+            if table.rowCount()!=len(rows):
+                table.setRowCount(len(rows))
+            selection=0
+            for row,record in enumerate(rows):
+                for column,value in enumerate(values(record)):
+                    text=str(value)
+                    item=table.item(row,column)
+                    if item is None:
+                        item=QTableWidgetItem(text)
+                        item.setToolTip(text)
+                        table.setItem(row,column,item)
+                    elif item.text()!=text:
+                        item.setText(text)
+                        item.setToolTip(text)
+                if record['id']==selected_id:
+                    selection=row
+            if rows and table.currentRow()!=selection:
+                table.selectRow(selection)
 
     def refresh_data(self,*args):
         self.before_refresh()
@@ -169,7 +183,7 @@ class HistoryPanel(QWidget):
             STATE_LABELS.get(s['status'],s['status']),f"{s['reminder_count']} 次 · 误报 {s['correction_count']}"],selected['id'] if selected else None)
         self._reminders=self.history.reminders(start,end)
         self.fill(self.reminders_table,self._reminders,lambda r:[display_time(r['created_at']),KIND_LABELS.get(r['kind'],r['kind']),
-            {'example':'示例','coach':'学习计时','audio':'本地音频'}.get(r['source'],'视觉识别'),r['task'] or ('示例体验' if r['source']=='example' else '未关联学习轮次'),
+            {'example':'示例','coach':'学习计时','audio':'本地音频','multimodal':'多模态感知','activity':'桌面感知'}.get(r['source'],'视觉识别'),r['task'] or ('示例体验' if r['source']=='example' else '未关联学习轮次'),
             RESPONSE_LABELS.get(r['response'],'尚未回应')],selected_event['id'] if selected_event else None)
         self.select_session();self.select_reminder()
         legacy='旧版当日汇总已保留；旧版轮次没有详细记录。' if summary['legacy_seconds'] or summary['legacy_completed'] else ''
@@ -260,6 +274,7 @@ class HistoryPanel(QWidget):
     def save_summary_note(self):
         scope,target=self.summary_selection()
         if target and self.history.save_note(scope,target,self.self_note.toPlainText()):
+            if scope=='session' and self.summary_service is not None:self.summary_service.consolidate(target)
             self.refresh_summary();self.message.setText('补充已保存，本地小结已更新。')
 
     def refresh_behaviors(self):
@@ -283,15 +298,22 @@ class HistoryPanel(QWidget):
         if not self._behaviors:
             self.behavior_detail.setText('所选轮次暂无记录。')
         else:
-            evidence = event['evidence'] if event and event['kind'] in WORKSTATION_KINDS else None
-            reason = evidence.get('reason', '') if isinstance(evidence, dict) else ''
+            evidence = event['evidence'] if event else None
+            reason = ''
+            if isinstance(evidence, dict):
+                if event['kind'] in WORKSTATION_KINDS:
+                    reason = evidence.get('reason', '')
+                elif event['kind'] in {'confused', 'distracted'}:
+                    cues = '、'.join(evidence.get('reasons') or ())
+                    basis = evidence.get('basis', '')
+                    reason = f'线索：{cues}（{basis}）' if cues and basis else (cues or basis)
             if event and event['kind'] == 'away' and event['feedback'] == 'false_positive':
                 reason = '原判定为离位，已标记为误报。'
             self.behavior_detail.setText(reason)
         for key,button in self.behavior_buttons.items():
             valid=bool(event and event['kind'] not in {'presence','unknown'})
-            if key=='research':valid=bool(event and event['kind']=='phone')
-            elif key=='thinking':valid=bool(event and event['kind']=='care')
+            if key=='research':valid=bool(event and event['kind'] in {'phone','distracted'})
+            elif key=='thinking':valid=bool(event and event['kind'] in {'care','confused'})
             elif key=='paper':valid=bool(event and event['kind']=='head_down')
             button.setEnabled(valid)
 

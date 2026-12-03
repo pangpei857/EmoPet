@@ -2,7 +2,8 @@
 
 The signals describe observable actions. Missing faces never prove absence.
 """
-from dataclasses import replace
+from collections import deque
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import math
 from uuid import uuid4
@@ -152,7 +153,17 @@ class BehaviorTracker:
         self._output=[];now=o.timestamp
         if not math.isfinite(now):return []
         if not active:
-            result=self.flush();self.last=None;return result
+            result=self.flush()
+            if self.last is not None and now-self.last>.9:
+                self.person_anchor=None;self.person_anchor_seen=None;self.away_confirmed=False
+                self.no_person_since=None
+            if self.primary is not None and o.primary_id is not None and self.primary!=o.primary_id:
+                self.person_anchor=None;self.person_anchor_seen=None;self.away_confirmed=False
+                self.no_person_since=None
+            self.last=now
+            if o.primary_id is not None:self.primary=o.primary_id
+            self.state,self.reason=self._presence(o)
+            return result
         if self.last is not None and now<=self.last:return []
         gap=self.last is not None and now-self.last>.9
         dt=now-self.last if self.last is not None and not gap else 0.
@@ -196,3 +207,261 @@ class BehaviorTracker:
         self._output=[]
         for kind in list(self.segments):self._close(kind)
         return list(self._output)
+
+
+@dataclass(frozen=True)
+class VisualCueSnapshot:
+    """Sliding-window summary of fine-grained visual cues for state fusion."""
+    timestamp: float = 0.0
+    valid_face: bool = False
+    expression_score: float = 0.0
+    expression_seconds: float = 0.0
+    expression_bursts_120s: int = 0
+    hand_face_seconds: float = 0.0
+    head_tilt_seconds: float = 0.0
+    head_turn_seconds: float = 0.0
+    yaw_switches_30s: int = 0
+    gaze_away_seconds: float = 0.0
+    eyes_closed_seconds: float = 0.0
+    perclos_30s: float = 0.0
+    yawn_seconds: float = 0.0
+    yawn_count_120s: int = 0
+
+
+class VisualCueTracker:
+    """Extract temporal visual sub-cues without storing images or raw landmarks."""
+    MAX_GAP = 0.9
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.reset()
+
+    def reset(self):
+        self._last = None
+        self._primary = None
+        self._expr_smooth = None
+        self._expr_seconds = 0.0
+        self._expr_in_burst = False
+        self._expr_bursts: deque[float] = deque(maxlen=32)
+        self._hand_face_seconds = 0.0
+        self._hand_face_grace = 0.0
+        self._head_tilt_seconds = 0.0
+        self._head_turn_seconds = 0.0
+        self._gaze_away_seconds = 0.0
+        self._eyes_closed_seconds = 0.0
+        self._blink_window: deque[tuple[float, float, bool]] = deque(maxlen=600)
+        self._yawn_seconds = 0.0
+        self._yawn_counted = False
+        self._yawns: deque[float] = deque(maxlen=16)
+        self._yaw_anchor: float | None = None
+        self._yaw_dir: int = 0
+        self._yaw_switches: deque[float] = deque(maxlen=48)
+        self._sigh_motion: deque[tuple[float,float,float,float|None]] = deque(maxlen=45)
+        self.latest = VisualCueSnapshot()
+
+    def _clear_continuous(self):
+        self._expr_smooth = None
+        self._expr_seconds = 0.0
+        self._expr_in_burst = False
+        self._hand_face_seconds = 0.0
+        self._hand_face_grace = 0.0
+        self._head_tilt_seconds = 0.0
+        self._head_turn_seconds = 0.0
+        self._gaze_away_seconds = 0.0
+        self._eyes_closed_seconds = 0.0
+        self._yawn_seconds = 0.0
+        self._yawn_counted = False
+        self._yaw_anchor = None
+        self._yaw_dir = 0
+        self._sigh_motion.clear()
+
+    def sigh_visual_check(self,timestamp):
+        """Reject continuous mouth motion or corroborate a brief breath/shoulder drop."""
+        recent=[row for row in self._sigh_motion if 0<=timestamp-row[0]<=1.8]
+        if not recent or timestamp-recent[-1][0]>.6:return 'neutral'
+        jaws=[row[1] for row in recent if timestamp-row[0]<=1.5]
+        transitions=0;last=None
+        for jaw in jaws:
+            state=1 if jaw>=.20 else 0 if jaw<=.08 else None
+            if state is not None:
+                if last is not None and state!=last:transitions+=1
+                last=state
+        if transitions>=3 and max(jaws,default=0)-min(jaws,default=0)>=.12:return 'speaking'
+        mouth=[max(row[1],row[2]) for row in recent]
+        if any(.08<=value<=.45 for value in mouth):return 'corroborated'
+        shoulders=[row[3] for row in recent if row[3] is not None]
+        if len(shoulders)>=3:
+            low=min(range(len(shoulders)),key=shoulders.__getitem__)
+            if low<len(shoulders)-1 and max(shoulders[low+1:])-shoulders[low]>=.008:
+                return 'corroborated'
+        return 'neutral'
+
+    def update(self, o) -> VisualCueSnapshot:
+        now = o.timestamp
+        if not math.isfinite(now):
+            self.reset()
+            return self.latest
+        if self._last is not None and now <= self._last:
+            return self.latest
+        gap = self._last is None or (now - self._last > self.MAX_GAP)
+        user_changed = (self._primary is not None and o.primary_id is not None
+                        and o.primary_id != self._primary)
+        dt = 0.0 if (gap or user_changed) else (now - self._last)
+        self._last = now
+        if user_changed:
+            self.reset()
+            self._last = now
+        elif gap:
+            self._clear_continuous()
+        if o.primary_id is not None:
+            self._primary = o.primary_id
+
+        # Prune sliding-window event histories regardless of momentary occlusion.
+        while self._expr_bursts and now - self._expr_bursts[0] > 120.0:
+            self._expr_bursts.popleft()
+        while self._yawns and now - self._yawns[0] > 120.0:
+            self._yawns.popleft()
+        while self._yaw_switches and now - self._yaw_switches[0] > 30.0:
+            self._yaw_switches.popleft()
+        while self._blink_window and now - self._blink_window[0][0] > 30.0:
+            self._blink_window.popleft()
+
+        s = self.settings
+        f = o.primary_features
+        if not o.frame_ok or not o.has_primary or f is None:
+            self._clear_continuous()
+            self.latest = VisualCueSnapshot(
+                timestamp=now,
+                valid_face=False,
+                expression_bursts_120s=len(self._expr_bursts),
+                yaw_switches_30s=len(self._yaw_switches),
+                perclos_30s=self._compute_perclos(),
+                yawn_count_120s=len(self._yawns),
+            )
+            return self.latest
+
+        funnel=dict(f.blendshapes).get('mouthFunnel',0.)
+        shoulder=None
+        if len(o.body_points)>6 and o.body_points[5][2]>=.5 and o.body_points[6][2]>=.5:
+            shoulder=(o.body_points[5][1]+o.body_points[6][1])/2
+        self._sigh_motion.append((now,f.jaw_open,max(0.,min(1.,funnel)),shoulder))
+        while self._sigh_motion and now-self._sigh_motion[0][0]>2.0:self._sigh_motion.popleft()
+
+        # 1. Head turn (relative to calibrated neutral_yaw) & calibration-free yaw oscillation.
+        if f.yaw is not None and math.isfinite(f.yaw):
+            if s.neutral_yaw is not None and abs(f.yaw - s.neutral_yaw) >= 25.0:
+                self._head_turn_seconds += dt
+            else:
+                self._head_turn_seconds = max(0.0, self._head_turn_seconds - dt * 2.0)
+
+            if self._yaw_anchor is None:
+                self._yaw_anchor = f.yaw
+            else:
+                delta_yaw = f.yaw - self._yaw_anchor
+                if abs(delta_yaw) >= 22.0:
+                    direction = 1 if delta_yaw > 0 else -1
+                    if self._yaw_dir != 0 and direction != self._yaw_dir:
+                        self._yaw_switches.append(now)
+                    self._yaw_dir = direction
+                    self._yaw_anchor = f.yaw
+                elif (self._yaw_dir > 0 and f.yaw > self._yaw_anchor) or (self._yaw_dir < 0 and f.yaw < self._yaw_anchor):
+                    self._yaw_anchor = f.yaw
+
+        # 2. Head roll tilt relative to calibrated neutral_roll.
+        if f.roll is not None and s.neutral_roll is not None and abs(f.roll - s.neutral_roll) >= 12.0:
+            self._head_tilt_seconds += dt
+        else:
+            self._head_tilt_seconds = max(0.0, self._head_tilt_seconds - dt * 2.0)
+
+        # 3. Hand near face (chin-rest / head-scratch without phone).
+        if o.hand_near_face:
+            self._hand_face_seconds += dt
+            self._hand_face_grace = 0.0
+        else:
+            self._hand_face_grace += dt
+            if self._hand_face_grace >= 0.8:
+                self._hand_face_seconds = 0.0
+
+        # Quality-gated fine facial blendshape cues.
+        pose_near_neutral = (
+            f.quality_ok
+            and f.yaw is not None and f.pitch is not None
+            and abs(f.yaw) <= 72.0 and abs(f.pitch) <= 65.0
+            and (s.neutral_yaw is None or abs(f.yaw - s.neutral_yaw) <= 28.0)
+        )
+        if pose_near_neutral:
+            raw_expr = f.confusion_expression
+            alpha = 1.0 if self._expr_smooth is None else 1.0 - math.exp(-max(0.0, dt) / 0.35)
+            self._expr_smooth = raw_expr if self._expr_smooth is None else self._expr_smooth + alpha * (raw_expr - self._expr_smooth)
+            base = s.baseline if s.baseline is not None else 0.12
+            expr_threshold = max(0.26, min(0.75, 0.55 * s.brow_threshold + 0.35 * base + 0.08))
+            if self._expr_smooth >= expr_threshold:
+                self._expr_seconds += dt
+                if self._expr_seconds >= 1.2 and not self._expr_in_burst:
+                    self._expr_in_burst = True
+                    self._expr_bursts.append(now)
+            else:
+                self._expr_seconds = max(0.0, self._expr_seconds - dt * 1.5)
+                if self._expr_smooth < expr_threshold - 0.05:
+                    self._expr_in_burst = False
+
+            # Off-center eye gaze only when head is facing near the calibrated working view.
+            head_centered = (abs(f.yaw - s.neutral_yaw) <= 18.0) if s.neutral_yaw is not None else (abs(f.yaw) <= 20.0)
+            if head_centered and f.gaze_off_center >= 0.55:
+                self._gaze_away_seconds += dt
+            else:
+                self._gaze_away_seconds = max(0.0, self._gaze_away_seconds - dt * 2.0)
+
+            # Drowsiness: exclude downward reading gaze where eyelids naturally lower.
+            looking_down = bool(head_down(o, s)) or f.eyes_down >= 0.62
+            closed = (not looking_down) and (f.eye_blink >= 0.58)
+            if dt > 0 and not looking_down:
+                self._blink_window.append((now, dt, closed))
+            if closed:
+                self._eyes_closed_seconds += dt
+            else:
+                self._eyes_closed_seconds = 0.0
+
+            # Yawning: sustained wide jaw opening (distinct from brief speech).
+            if f.jaw_open >= 0.52:
+                self._yawn_seconds += dt
+                if 1.4 <= self._yawn_seconds <= 6.0 and not self._yawn_counted:
+                    self._yawn_counted = True
+                    self._yawns.append(now)
+            else:
+                self._yawn_seconds = 0.0
+                self._yawn_counted = False
+        else:
+            self._expr_smooth = None
+            self._expr_seconds = 0.0
+            self._expr_in_burst = False
+            self._gaze_away_seconds = 0.0
+            self._eyes_closed_seconds = 0.0
+            self._yawn_seconds = 0.0
+            self._yawn_counted = False
+
+        self.latest = VisualCueSnapshot(
+            timestamp=now,
+            valid_face=pose_near_neutral,
+            expression_score=round(self._expr_smooth or 0.0, 3),
+            expression_seconds=round(self._expr_seconds, 2),
+            expression_bursts_120s=len(self._expr_bursts),
+            hand_face_seconds=round(self._hand_face_seconds, 2),
+            head_tilt_seconds=round(self._head_tilt_seconds, 2),
+            head_turn_seconds=round(self._head_turn_seconds, 2),
+            yaw_switches_30s=len(self._yaw_switches),
+            gaze_away_seconds=round(self._gaze_away_seconds, 2),
+            eyes_closed_seconds=round(self._eyes_closed_seconds, 2),
+            perclos_30s=self._compute_perclos(),
+            yawn_seconds=round(self._yawn_seconds, 2),
+            yawn_count_120s=len(self._yawns),
+        )
+        return self.latest
+
+    def _compute_perclos(self) -> float:
+        total = sum(dt for _, dt, _ in self._blink_window)
+        if total < 8.0:
+            return 0.0
+        closed = sum(dt for _, dt, is_closed in self._blink_window if is_closed)
+        return round(min(1.0, closed / total), 3)
+

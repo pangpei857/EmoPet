@@ -33,6 +33,20 @@ class FaceFeatures:
     left_visibility: float = 1.
     right_visibility: float = 1.
 
+    def _weighted_pair(self, left_name: str, right_name: str) -> float:
+        values = dict(self.blendshapes)
+        l_val = values.get(left_name, 0.0)
+        r_val = values.get(right_name, 0.0)
+        if not (math.isfinite(l_val) and math.isfinite(r_val)):
+            return 0.0
+        l_val = max(0.0, min(1.0, l_val))
+        r_val = max(0.0, min(1.0, r_val))
+        left = max(0.0, self.left_visibility)
+        right = max(0.0, self.right_visibility)
+        if min(left, right) < max(left, right) * 0.45:
+            return l_val if left > right else r_val
+        return (l_val * left + r_val * right) / max(0.001, left + right)
+
     @property
     def brow_valid(self):
         values=dict(self.blendshapes)
@@ -41,19 +55,68 @@ class FaceFeatures:
 
     @property
     def brow_score(self):
-        values=dict(self.blendshapes)
         if not self.brow_valid:return 0.
         # A side camera compresses the far eye/brow; don't average a hidden
         # brow as if it had the same reliability as the visible one.
-        left=max(0.,self.left_visibility);right=max(0.,self.right_visibility)
-        if min(left,right)<max(left,right)*.45:
-            return values['browDownLeft' if left>right else 'browDownRight']
-        return (values['browDownLeft']*left+values['browDownRight']*right)/max(.001,left+right)
+        return self._weighted_pair('browDownLeft', 'browDownRight')
 
     @property
     def eyes_down(self):
         values=dict(self.blendshapes)
         return (values.get('eyeLookDownLeft',0.)+values.get('eyeLookDownRight',0.))/2
+
+    @property
+    def brow_inner_up(self) -> float:
+        value = dict(self.blendshapes).get('browInnerUp', 0.0)
+        return max(0.0, min(1.0, value)) if math.isfinite(value) else 0.0
+
+    @property
+    def eye_squint(self) -> float:
+        return self._weighted_pair('eyeSquintLeft', 'eyeSquintRight')
+
+    @property
+    def mouth_press(self) -> float:
+        values = dict(self.blendshapes)
+        press = self._weighted_pair('mouthPressLeft', 'mouthPressRight')
+        pucker = values.get('mouthPucker', 0.0)
+        pucker = max(0.0, min(1.0, pucker)) if math.isfinite(pucker) else 0.0
+        return max(press, 0.75 * pucker)
+
+    @property
+    def confusion_expression(self) -> float:
+        """Composite non-emotional facial tension cue (brow + squint + lip press)."""
+        frown = self.brow_score
+        inner = self.brow_inner_up
+        squint = self.eye_squint
+        mouth = self.mouth_press
+        score = 0.52 * frown + 0.26 * inner + 0.10 * squint + 0.16 * mouth
+        if inner >= 0.32 and (frown >= 0.18 or mouth >= 0.25):
+            score += 0.10
+        return max(0.0, min(1.0, score))
+
+    @property
+    def eye_blink(self) -> float:
+        return self._weighted_pair('eyeBlinkLeft', 'eyeBlinkRight')
+
+    @property
+    def jaw_open(self) -> float:
+        value = dict(self.blendshapes).get('jawOpen', 0.0)
+        return max(0.0, min(1.0, value)) if math.isfinite(value) else 0.0
+
+    @property
+    def gaze_off_center(self) -> float:
+        values = dict(self.blendshapes)
+        left_h = max(values.get('eyeLookInLeft', 0.0), values.get('eyeLookOutLeft', 0.0))
+        right_h = max(values.get('eyeLookInRight', 0.0), values.get('eyeLookOutRight', 0.0))
+        left = max(0.0, self.left_visibility)
+        right = max(0.0, self.right_visibility)
+        if min(left, right) < max(left, right) * 0.45:
+            horiz = left_h if left > right else right_h
+        else:
+            horiz = (left_h * left + right_h * right) / max(0.001, left + right)
+        up = (values.get('eyeLookUpLeft', 0.0) + values.get('eyeLookUpRight', 0.0)) / 2.0
+        best = max(horiz, up)
+        return max(0.0, min(1.0, best)) if math.isfinite(best) else 0.0
 
 
 @dataclass(frozen=True)
@@ -137,6 +200,30 @@ class Observation:
                     return True
         return False
 
+    @property
+    def hand_near_face(self) -> bool:
+        """Detect chin-resting / forehead-touching / head-scratching without a phone."""
+        if not self.frame_ok or not self.face_fresh or not self.has_primary or not self.hands:
+            return False
+        if self.phone_fresh and self.phone_near_hand:
+            return False
+        index = self.primary_face if self.face_state is not None else 0
+        if index is None or not 0 <= index < len(self.faces):
+            return False
+        face = self.faces[index]
+        fw = max(0.02, face.x2 - face.x1)
+        fh = max(0.02, face.y2 - face.y1)
+        region = Box(
+            face.x1 - 0.35 * fw,
+            face.y1 - 0.15 * fh,
+            face.x2 + 0.35 * fw,
+            face.y2 + 0.32 * fh,
+        )
+        for hand in self.hands:
+            if sum(region.contains(x, y) for x, y in hand) >= 3:
+                return True
+        return False
+
 
 @dataclass
 class VisionSettings:
@@ -153,6 +240,7 @@ class VisionSettings:
     frown_geometry: float | None = None
     neutral_yaw: float | None = None
     neutral_pitch: float | None = None
+    neutral_roll: float | None = None
     baseline_noise: float = 0.
     head_enabled: bool = True
     head_seconds: int = 30
@@ -160,19 +248,22 @@ class VisionSettings:
     presence_seconds: int = 12
     record_behaviors: bool = True
     model_profile: str = DEFAULT_VISION_PROFILE
+    confused_enabled: bool = True
+    distracted_enabled: bool = True
 
     @classmethod
     def from_dict(cls,data):
         data=data if isinstance(data,dict) else {}
         result=cls()
-        for key in ('phone_enabled','care_enabled','focus_only','head_enabled','record_behaviors'):
+        for key in ('phone_enabled','care_enabled','focus_only','head_enabled','record_behaviors',
+                    'confused_enabled','distracted_enabled'):
             if isinstance(data.get(key),bool):setattr(result,key,data[key])
         for key,lo,hi in (('phone_seconds',3,60),('care_seconds',2,30),('cooldown_seconds',30,600),('head_seconds',10,180),('presence_seconds',5,60)):
             value=data.get(key)
             if isinstance(value,(int,float)) and math.isfinite(value):setattr(result,key,max(lo,min(hi,int(value))))
         for key,lo,hi in (('brow_threshold',.10,.95),('baseline',0.,1.),('frown_baseline',0.,1.),
             ('neutral_geometry',0.,3.),('frown_geometry',0.,3.),('neutral_yaw',-90.,90.),
-            ('neutral_pitch',-90.,90.),('baseline_noise',0.,1.)):
+            ('neutral_pitch',-90.,90.),('neutral_roll',-90.,90.),('baseline_noise',0.,1.)):
             value=data.get(key)
             if isinstance(value,(int,float)) and math.isfinite(value):setattr(result,key,max(lo,min(hi,float(value))))
         if data.get('learning_mode') in {'computer','paper','mixed'}:result.learning_mode=data['learning_mode']
@@ -203,6 +294,7 @@ class ReminderGate:
     """Temporary user choices; monotonic deadlines do not change saved settings."""
     def __init__(self,clock=time.monotonic):
         self.clock=clock;self.snooze_until=0.;self.phone_until=0.;self.care_until=0.;self.head_until=0.;self.sigh_until=0.
+        self.confused_until=0.;self.distracted_until=0.
 
     @property
     def snoozed(self):return self.clock()<self.snooze_until
@@ -215,16 +307,27 @@ class ReminderGate:
 
     @property
     def sigh_paused(self):return self.clock()<self.sigh_until
+    @property
+    def confused_paused(self):return self.clock()<self.confused_until
+    @property
+    def distracted_paused(self):return self.clock()<self.distracted_until
 
     def apply(self,response,kind):
         now=self.clock()
         if response=='research' and kind=='phone':self.phone_until=max(self.phone_until,now+300)
-        elif response=='thinking' and kind=='care':self.care_until=max(self.care_until,now+600)
+        elif response=='research' and kind=='distracted':self.distracted_until=max(self.distracted_until,now+300)
+        elif response=='thinking' and kind=='care':
+            self.care_until=max(self.care_until,now+600)
+            self.confused_until=max(self.confused_until,now+600)
+        elif response=='thinking' and kind=='confused':
+            self.confused_until=max(self.confused_until,now+600)
+            self.care_until=max(self.care_until,now+600)
         elif response=='thinking' and kind=='sigh':self.sigh_until=max(self.sigh_until,now+600)
         elif response=='paper' and kind=='head_down':self.head_until=max(self.head_until,now+600)
         elif response=='snooze':self.snooze_until=max(self.snooze_until,now+600)
         elif response=='false_positive':
-            name={'phone':'phone_until','head_down':'head_until','sigh':'sigh_until'}.get(kind,'care_until')
+            name={'phone':'phone_until','head_down':'head_until','sigh':'sigh_until',
+                  'confused':'confused_until','distracted':'distracted_until'}.get(kind,'care_until')
             setattr(self,name,max(getattr(self,name),now+60))
 
     def toggle_snooze(self):self.snooze_until=0. if self.snoozed else self.clock()+600
@@ -232,6 +335,7 @@ class ReminderGate:
     def reset_round(self):
         # 'Looking something up' belongs to the current learning round.
         self.phone_until=0.;self.care_until=0.;self.head_until=0.;self.sigh_until=0.
+        self.confused_until=0.;self.distracted_until=0.
 
 
 @dataclass

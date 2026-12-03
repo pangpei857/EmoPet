@@ -33,14 +33,14 @@ class SighEvidence:
     def reset(self):
         self._recent = deque(maxlen=8)
 
-    def observe(self, timestamp, now, mode):
+    def observe(self, timestamp, now, mode, *, corroborated=False):
         if (not math.isfinite(timestamp) or timestamp > now + .2 or now - timestamp > 5
                 or (self._recent and timestamp - self._recent[-1] < 5)):
             return False
         self._recent.append(timestamp)
         while self._recent and timestamp - self._recent[0] > 90:
             self._recent.popleft()
-        return mode == 'supportive' or len(self._recent) >= 2
+        return corroborated or mode == 'supportive' or len(self._recent) >= 2
 
     def near(self, now):
         return bool(self._recent and 0 <= now - self._recent[-1] <= 10)

@@ -144,7 +144,7 @@ class SupportMemory:
         if response in _EXTRA_RESPONSES:
             return True
         if response == 'talk':
-            return kind in {'care', 'sigh'}
+            return kind in {'care', 'sigh', 'confused'}
         return response_allowed('care' if kind == 'sigh' else kind, response)
 
     def record_feedback(self, reminder_id, session_id, kind, mode, response, *, observed_at=None, outcome=None):

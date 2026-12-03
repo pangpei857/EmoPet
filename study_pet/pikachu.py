@@ -1,55 +1,19 @@
-"""Raincoat character rendering and desktop mouse interactions."""
-import math
+"""Cat animation playback and desktop mouse interactions."""
+from itertools import cycle
 import time
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QCursor, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
+from .cat_animation import animations, draw_cat, draw_idle_return, idle_returns, warm_action
 from .gaze import gaze_direction, smooth_gaze
-from .raincoat import draw_character, hit_shape
 
 ART_WIDTH, ART_HEIGHT = 280, 300
-ACTION_LABELS = {"idle":"待机", "care":"关心", "remind":"提醒", "encourage":"鼓励",
-                 "pet":"摸摸头", "poke":"戳肚子", "tail":"碰尾巴", "rest":"休息"}
-
-
-def heart(p,x,y,size):
-    p.save();p.translate(x,y);p.scale(size/20,size/20)
-    p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor('#EFA28E'))
-    shape=QPainterPath(QPointF(0,5));shape.cubicTo(-12,-4,-12,-13,-5,-12)
-    shape.cubicTo(-1,-12,0,-8,0,-8);shape.cubicTo(5,-17,19,-7,0,5)
-    p.drawPath(shape);p.restore()
-
-
-def star(p,x,y,r,rotation):
-    shape=QPainterPath()
-    for i in range(10):
-        angle=math.radians(rotation-90+i*36);radius=r if i%2==0 else r*.44
-        point=QPointF(x+math.cos(angle)*radius,y+math.sin(angle)*radius)
-        shape.moveTo(point) if i==0 else shape.lineTo(point)
-    shape.closeSubpath();p.setPen(QPen(QColor('#C7913C'),.7));p.setBrush(QColor('#FFE6A6'));p.drawPath(shape)
-
-
-def draw_pikachu(p,bounds,time_s=0.,mood="idle",gaze=(0.,0.),hovering=False):
-    draw_character(p,bounds,time_s,mood,gaze,hovering)
-    p.save();p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.translate(bounds.x(),bounds.y());p.scale(bounds.width()/ART_WIDTH,bounds.height()/ART_HEIGHT)
-    p.setOpacity(.8)
-    if mood in {'care','pet'}:
-        for i,(x,y) in enumerate(((35,121),(208,112))):heart(p,x,y-(time_s*12+i*11)%30,12+i*2)
-    if mood in {'encourage','tail'}:
-        for i,(x,y) in enumerate(((37,172),(230,109),(232,253))):star(p,x,y+math.sin(time_s*4+i)*4,7+i,time_s*24)
-    if mood=='remind':
-        p.setPen(QPen(QColor('#A47739'),1.5));p.setBrush(QColor('#FFF8E7'));p.drawEllipse(QRectF(25,190,27,27))
-        p.drawLine(QPointF(38,196),QPointF(38,204));p.drawLine(QPointF(38,204),QPointF(44,207))
-    if mood=='rest':
-        p.setPen(QColor('#B29768'));p.drawText(QPointF(206,134),'z');p.drawText(QPointF(219,120),'Z')
-    p.restore()
-
-
-def pet_icon():
-    pix=QPixmap(128,128);pix.fill(Qt.GlobalColor.transparent)
-    p=QPainter(pix);draw_pikachu(p,QRectF(0,0,128,128));p.end()
-    return QIcon(pix)
+ACTION_LABELS = {
+    "idle": "待机", "pet": "摸摸头", "poke": "戳肚子", "tail": "碰尾巴",
+    "care": "关心", "remind": "提醒", "encourage": "鼓励", "rest": "蜷睡",
+    "walk": "走两步", "stretch": "伸懒腰", "groom": "舔爪洗脸",
+}
+AMBIENT_INTERVAL = 60.
 
 
 class PetCanvas(QWidget):
@@ -61,46 +25,115 @@ class PetCanvas(QWidget):
 
     def __init__(self,parent=None):
         super().__init__(parent)
-        self.setObjectName('pikachuCanvas')
-        self.setAccessibleName('雨衣皮卡丘，点击摸头或肚子，拖动移动，滚轮缩放')
+        self.setObjectName('catCanvas')
+        self.setAccessibleName('猫咪桌宠，点击头部、肚子或尾巴，拖动移动，滚轮缩放')
         self.mood='idle';self.base_mood='idle';self.hovering=False
-        self._started=time.monotonic();self.time_s=0.;self._action_until=0.
-        self._last_frame=self._started;self.gaze=(0.,0.)
+        self._mood_started=time.monotonic();self._action_until=0.
+        self._idle_return=None
+        self._last_frame=self._mood_started;self.gaze=(0.,0.)
+        self._ambient_at=self._mood_started+AMBIENT_INTERVAL
+        self._ambient_moves=cycle(('stretch','groom'))
+        self.ambient_enabled=True
         self._origin=None;self._moved=False;self._double_release=False;self._touch_region='body'
         self.drag_enabled=True
-        self._shape=hit_shape()
         self._click_timer=QTimer(self);self._click_timer.setSingleShot(True)
         self._click_timer.timeout.connect(lambda:self.touched.emit(self._touch_region))
         self.setMouseTracking(True);self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self._animation=QTimer(self);self._animation.timeout.connect(self.advance);self._animation.start(33)
+        self._animation=QTimer(self)
+        self._animation.setTimerType(Qt.TimerType.PreciseTimer)
+        self._animation.timeout.connect(self.advance);self._animation.start(33)
 
-    def set_action(self,mood,milliseconds=4000):
-        if mood not in ACTION_LABELS:raise ValueError(f'Unknown action {mood}')
-        self.mood=mood;self._action_until=time.monotonic()+milliseconds/1000 if milliseconds else float('inf')
+    def set_action(self, mood, milliseconds=None):
+        if mood not in ACTION_LABELS:
+            raise ValueError(f'Unknown action {mood}')
+        animation = animations()[mood]
+        duration = animation.milliseconds if milliseconds is None else milliseconds
+        if duration and not animation.loop:
+            duration = min(duration, animation.milliseconds)
+        warm_action(mood)
+        now = time.monotonic()
+        self._idle_return = None
+        self.mood = mood
+        self._mood_started = now
+        self._action_until = now + duration / 1000 if duration else float('inf')
+        self._ambient_at = now + AMBIENT_INTERVAL
         self.update()
+        return duration
 
     def clear_action(self):
-        self._action_until=0.;self.mood=self.base_mood;self.update()
+        self._action_until = 0.
+        if self.mood != self.base_mood:
+            now = time.monotonic()
+            old = animations()[self.mood]
+            elapsed = now - self._mood_started
+            transition = idle_returns().get(self.mood) if self.base_mood == 'idle' and self.isVisible() else None
+            self._idle_return = None
+            self._mood_started = now
+            if transition and elapsed >= (old.frames - 1) / old.fps:
+                self._idle_return = (transition, now)
+                idle_offset = transition.idle_frame / animations()['idle'].fps
+                self._mood_started += transition.duration - idle_offset
+            self.mood = self.base_mood
+            self.update()
+
+    def set_base_mood(self, mood):
+        self.base_mood = mood
+        if not self._action_until:
+            self.clear_action()
 
     def advance(self):
-        now=time.monotonic();self.time_s=now-self._started
-        if now>=self._action_until:self.mood=self.base_mood
+        now=time.monotonic()
+        if self._action_until and now >= self._action_until:
+            self.clear_action()
+        if self._idle_return:
+            transition, started = self._idle_return
+            if now - started >= transition.duration:
+                self._idle_return = None
+        if (self.ambient_enabled and self.mood == 'idle' and not self._action_until
+                and now >= self._ambient_at and self._origin is None and not self.hovering):
+            self.set_action(next(self._ambient_moves))
         cursor=self.canonical(self.mapFromGlobal(QCursor.pos()))
         target=gaze_direction(cursor.x(),cursor.y())
         self.gaze=smooth_gaze(self.gaze,target,now-self._last_frame)
         self._last_frame=now;self.update()
 
     def paintEvent(self,event):
-        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.save();p.scale(self.width()/ART_WIDTH,self.height()/ART_HEIGHT)
-        p.fillPath(self._shape,QColor(255,220,80,1));p.restore()
-        draw_pikachu(p,QRectF(0,0,self.width(),self.height()),self.time_s,self.mood,self.gaze,self.hovering)
+        p=QPainter(self)
+        now = time.monotonic()
+        bounds = QRectF(self.rect())
+        if self._idle_return:
+            transition, started = self._idle_return
+            elapsed = now - started
+            if elapsed < transition.duration and draw_idle_return(p, bounds, transition, elapsed):
+                return
+        draw_cat(p,bounds,now-self._mood_started,self.mood,self.gaze,self.hovering)
 
     def enterEvent(self,event):self.hovering=True;self.update()
     def leaveEvent(self,event):self.hovering=False;self.update()
 
+    @staticmethod
+    def canvas_size(factor):
+        idle = animations()["idle"]
+        return round(260 * factor * idle.width / idle.view_width), round(278 * factor * idle.height / idle.view_height)
+
+    @staticmethod
+    def bubble_overlap(factor, mood):
+        clips = animations()
+        idle = clips["idle"]
+        extra_top = idle.height - idle.view_height
+        if mood is not None:
+            extra_top = min(extra_top, clips[mood].bounds[1])
+        return int(278 * factor * extra_top / idle.view_height)
+
+    def reference_bounds(self):
+        return animations()["idle"].reference_rect(QRectF(self.rect()))
+
     def canonical(self,point):
-        return QPointF(point.x()*ART_WIDTH/max(1,self.width()),point.y()*ART_HEIGHT/max(1,self.height()))
+        reference = self.reference_bounds()
+        return QPointF(
+            (point.x() - reference.x()) * ART_WIDTH / max(1, reference.width()),
+            (point.y() - reference.y()) * ART_HEIGHT / max(1, reference.height()),
+        )
 
     def cancel_pointer(self):
         self._click_timer.stop();self._origin=None;self._moved=False;self._double_release=False
@@ -115,7 +148,7 @@ class PetCanvas(QWidget):
         if event.button()==Qt.MouseButton.LeftButton:
             self._origin=event.globalPosition();self._window_origin=self.window().pos();self._moved=False;self._double_release=False
             point=self.canonical(event.position())
-            self._touch_region='tail' if point.x()>174 and point.y()>190 else 'head' if point.y()<190 else 'body'
+            self._touch_region='tail' if point.x()>186 and point.y()>207 else 'head' if point.y()<169 else 'body'
             self.setCursor(Qt.CursorShape.ClosedHandCursor if self.drag_enabled else Qt.CursorShape.PointingHandCursor);event.accept()
 
     def mouseMoveEvent(self,event):
@@ -145,5 +178,8 @@ class PetCanvas(QWidget):
         event.accept()
 
     def hideEvent(self,event):
-        self._animation.stop();self.cancel_pointer()
-    def showEvent(self,event):self._last_frame=time.monotonic();self._animation.start(33)
+        self._animation.stop();self._idle_return=None;self.cancel_pointer()
+    def showEvent(self,event):
+        self._last_frame=time.monotonic()
+        self._ambient_at=self._last_frame+AMBIENT_INTERVAL
+        self._animation.start(33)

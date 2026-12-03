@@ -5,11 +5,11 @@ import re
 
 from PySide6.QtCore import Qt,QTimer,Signal
 from PySide6.QtGui import QKeySequence,QShortcut,QTextCursor
-from PySide6.QtWidgets import (QAbstractItemView,QCheckBox,QComboBox,QFormLayout,QHBoxLayout,QLabel,
+from PySide6.QtWidgets import (QAbstractItemView,QCheckBox,QComboBox,QFormLayout,QHBoxLayout,QLabel,QMessageBox,
     QLineEdit,QListWidget,QListWidgetItem,QPlainTextEdit,QPushButton,QScrollArea,QTableWidget,
     QTableWidgetItem,QTabWidget,QTextBrowser,QVBoxLayout,QWidget,QHeaderView)
 
-from .chat_core import ChatConfig,MAX_INPUT,build_messages,parse_plan,plan_text
+from .chat_core import ChatConfig,MAX_INPUT,build_messages,parse_plan,plan_text,parse_actions,action_label
 from .chat_network import ChatClient
 from .chat_store import ChatStore
 from .secrets import KeyVault
@@ -17,24 +17,45 @@ from .camera_ui import TimeSpinBox
 from .speech import LocalSpeech
 
 
+class ChatComposer(QPlainTextEdit):
+    """Hide the hint while an IME is composing uncommitted text."""
+
+    def __init__(self,placeholder):
+        super().__init__()
+        self._hint=placeholder
+        self._composing=False
+        self.setPlaceholderText(placeholder)
+
+    def inputMethodEvent(self,event):
+        self._composing=bool(event.preeditString())
+        self.setPlaceholderText('' if self._composing else self._hint)
+        super().inputMethodEvent(event)
+
+
 class ChatPanel(QWidget):
     reply_for_pet=Signal(str)
     task_selected=Signal(str,int)
+    action_requested=Signal(object)
+    sent=Signal()
 
-    def __init__(self,store,context=None,can_apply=None,*,speech=None,memory_context=None):
+    def __init__(self,store,context=None,can_apply=None,*,speech=None,memory_context=None,long_memory_context=None):
         super().__init__();self.store=store;self.context=context or (lambda:{})
         self.can_apply=can_apply or (lambda:True)
         self.memory_context=memory_context or (lambda:'')
         self._memory_preview=''
+        self.long_memory_context=long_memory_context or (lambda query,task:'')
+        self._long_memory_preview='';self._used_actions=set()
+        self._memory_user_override=False
+        self._support_memory_user_override=False
         self.speech=speech if speech is not None else LocalSpeech(self)
         self._speech_action=None
         self.config=ChatConfig.from_dict(store.get('chat',{}))
         self.vault=KeyVault(store.path.parent);self.chats=ChatStore(store.path.parent)
         self.client=ChatClient(self);self.conversation_id=None;self._turns=[];self._turn_id=None
         self._answer='';self._testing=False;self._purpose='chat';self._plan_id=None;self._plan=None
-        self.setObjectName('panel');self.setWindowTitle('雨衣皮卡丘 · 学习对话');self.resize(1040,750);self.setMinimumSize(760,520)
+        self.setObjectName('panel');self.setWindowTitle('猫咪 · 学习对话');self.resize(1040,750);self.setMinimumSize(760,520)
         outer=QVBoxLayout(self);outer.setContentsMargins(22,20,22,18);outer.setSpacing(10)
-        header=QHBoxLayout();title=QLabel('和皮卡丘聊聊');title.setObjectName('title');header.addWidget(title);header.addStretch()
+        header=QHBoxLayout();title=QLabel('和猫咪聊聊');title.setObjectName('title');header.addWidget(title);header.addStretch()
         self.model_badge=QLabel('DeepSeek · '+self.config.model);self.model_badge.setTextFormat(Qt.TextFormat.PlainText);header.addWidget(self.model_badge);outer.addLayout(header)
         self.tabs=QTabWidget();outer.addWidget(self.tabs,1)
         self._build_chat();self._build_plan();self._build_config()
@@ -69,7 +90,18 @@ class ChatPanel(QWidget):
         context_row=QHBoxLayout();context_row.addWidget(self.context_check)
         self.memory_check=QCheckBox('本次附带陪伴偏好')
         self.memory_check.setEnabled(False)
-        context_row.addWidget(self.memory_check);context_row.addStretch();main.addLayout(context_row)
+        self.memory_check.clicked.connect(self.on_support_memory_override)
+        context_row.addWidget(self.memory_check)
+        self.long_memory_check=QCheckBox('本次附带长期学习记忆');self.long_memory_check.setEnabled(False)
+        self.long_memory_check.clicked.connect(self.on_memory_override)
+        context_row.addWidget(self.long_memory_check);context_row.addStretch();main.addLayout(context_row)
+        self.memory_auto_check=QCheckBox('以后聊天自动向 DeepSeek 附带相关学习记忆')
+        self.memory_auto_check.setChecked(self.store.get('chat_memory_auto',True) is True)
+        self.memory_auto_check.toggled.connect(self.save_memory_auto_choice)
+        self.memory_auto_check.setToolTip('只附带与本次问题相关的少量本地记忆；发送前可取消上方本次勾选。')
+        main.addWidget(self.memory_auto_check)
+        self.action_area=QWidget();self.action_layout=QHBoxLayout(self.action_area)
+        self.action_layout.setContentsMargins(0,0,0,0);self.action_area.hide();main.addWidget(self.action_area)
         self.context_label=QLabel('');self.context_label.setObjectName('muted');self.context_label.setWordWrap(True);main.addWidget(self.context_label)
         quick=QHBoxLayout();self.quick_buttons=[]
         for title,prompt,purpose in [('拆分当前任务','请把我的学习目标拆成可执行的小步骤。','plan'),
@@ -78,7 +110,7 @@ class ChatPanel(QWidget):
             button=QPushButton(title);button.clicked.connect(lambda checked=False,t=prompt,p=purpose:self.prepare_prompt(t,p))
             quick.addWidget(button);self.quick_buttons.append(button)
         main.addLayout(quick)
-        self.composer=QPlainTextEdit();self.composer.setPlaceholderText('告诉我你正在学什么，或者贴出卡住的问题。Ctrl+Enter 发送，Enter 换行。')
+        self.composer=ChatComposer('告诉我你正在学什么，或者贴出卡住的问题。Ctrl+Enter 发送，Enter 换行。')
         self.composer.setMinimumHeight(75);self.composer.setMaximumHeight(115);self.composer.textChanged.connect(self.update_buttons)
         main.addWidget(self.composer)
         voice_row=QHBoxLayout()
@@ -155,6 +187,39 @@ class ChatPanel(QWidget):
         self.context_label.setText(('当前任务：'+str(context.get('task') or '尚未设置')+' · '+str(context.get('state') or '未开始'))
             if context else '不附带当前学习状态。')
         self.update_memory_choice()
+        self.update_long_memory_choice()
+
+    def read_long_memory(self):
+        context=self.context();query=self.composer.toPlainText().strip();task=str(context.get('task') or '')
+        value=self.long_memory_context(query,task)
+        return value.strip() if isinstance(value,str) else ''
+
+    def update_long_memory_choice(self):
+        memory=self.read_long_memory()
+        if memory!=self._long_memory_preview:
+            self._long_memory_preview=memory;self.long_memory_check.setChecked(False)
+        if self.memory_auto_check.isChecked() and not self._memory_user_override:
+            self.long_memory_check.setChecked(bool(memory))
+        self.long_memory_check.setEnabled(bool(memory) and not self.client.busy)
+        hint=('本次发送附带：\n'+memory) if memory else '暂时没有相关的长期学习记忆。'
+        self.long_memory_check.setToolTip(hint)
+
+    def on_memory_override(self,checked):
+        self._memory_user_override=True
+
+    def on_support_memory_override(self,checked):
+        self._support_memory_user_override=True
+
+    def save_memory_auto_choice(self,enabled):
+        if enabled:
+            answer=QMessageBox.question(self,'自动使用学习记忆',
+                '以后每次聊天会自动选取相关的本地学习记忆，并随消息发送给 DeepSeek。可随时关闭，发送前也能取消本次附带。要开启吗？',
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+            if answer!=QMessageBox.StandardButton.Yes:
+                self.memory_auto_check.blockSignals(True);self.memory_auto_check.setChecked(False)
+                self.memory_auto_check.blockSignals(False);return
+        self.store.save(chat_memory_auto=bool(enabled))
+        self._memory_user_override=False;self.update_long_memory_choice()
 
     def read_support_memory(self):
         value=self.memory_context()
@@ -165,6 +230,8 @@ class ChatPanel(QWidget):
         if memory!=self._memory_preview:
             self._memory_preview=memory
             self.memory_check.setChecked(False)
+        if not self._support_memory_user_override:
+            self.memory_check.setChecked(bool(memory))
         self.memory_check.setEnabled(bool(memory) and not self.client.busy)
         hint=('发送时附带以下陪伴偏好，仅用于本次请求。\n'+memory) if memory else '暂时没有可附带的陪伴偏好。'
         self.memory_check.setToolTip(hint)
@@ -182,7 +249,7 @@ class ChatPanel(QWidget):
             if turn.get('purpose')=='plan':
                 try:return plan_text(parse_plan(turn['answer']))
                 except ValueError:continue
-            return turn['answer']
+            return parse_actions(turn['answer'])[0]
         return ''
 
     def toggle_dictation(self):
@@ -291,6 +358,9 @@ class ChatPanel(QWidget):
 
     def load_conversation(self,identifier):
         self.memory_check.setChecked(False)
+        self.long_memory_check.setChecked(False)
+        self._memory_user_override=False
+        self._support_memory_user_override=False
         self.conversation_id=identifier;self._turns=self.chats.turns(identifier);self._turn_id=None
         latest=self.chats.latest_plan(identifier)
         self.load_plan(*latest) if latest else self.load_plan(None,None)
@@ -299,6 +369,9 @@ class ChatPanel(QWidget):
     def new_conversation(self):
         if self.client.busy or self._speech_action=='capture':return
         self.memory_check.setChecked(False)
+        self.long_memory_check.setChecked(False)
+        self._memory_user_override=False
+        self._support_memory_user_override=False
         self.conversation_id=None;self._turns=[];self._turn_id=None;self.composer.clear();self.load_plan(None,None)
         self.refresh_conversations();self.render();self.status.setText('新对话准备好了。')
 
@@ -316,13 +389,19 @@ class ChatPanel(QWidget):
             if not key:self.tabs.setCurrentIndex(2);self.status.setText(self.vault.error or '请在这里填写并保存DeepSeek API Key。');return False
             local_context=dict(self.context())
             support_memory=''
+            long_memory=''
             if self.memory_check.isChecked():
                 support_memory=self.read_support_memory()
                 self.memory_check.setChecked(False)
                 if not support_memory or support_memory!=self._memory_preview:
+                    self._support_memory_user_override=True
                     self.update_memory_choice();self.status.setText('陪伴偏好已更新，确认后可重新勾选。');return False
+            if self.long_memory_check.isChecked():
+                long_memory=self.read_long_memory();self.long_memory_check.setChecked(False)
+                if not long_memory or (long_memory!=self._long_memory_preview and not self.memory_auto_check.isChecked()):
+                    self.update_long_memory_choice();self.status.setText('长期记忆已更新，请重新勾选。');return False
             messages=build_messages(self._turns,text,local_context if self.context_check.isChecked() else None,purpose,
-                support_memory=support_memory or None)
+                support_memory=support_memory or None,long_memory=long_memory or None)
         except ValueError as error:self.status.setText(str(error));return False
         if not self.conversation_id:self.conversation_id=self.chats.new_conversation(text)
         if not self.conversation_id:self.status.setText(self.chats.error);return False
@@ -334,7 +413,9 @@ class ChatPanel(QWidget):
         try:self.client.start(self.config,key,messages,purpose)
         except ValueError as error:self.on_error(str(error));return False
         self.composer.clear();self.save_timer.start();self.status.setText('正在整理学习步骤…' if purpose=='plan' else 'DeepSeek正在回答…')
-        self.refresh_conversations();self.render();self.update_buttons();return True
+        self._memory_user_override=False
+        self._support_memory_user_override=False
+        self.refresh_conversations();self.render();self.update_buttons();self.sent.emit();return True
 
     def update_buttons(self):
         if not hasattr(self,'send_button'):return
@@ -387,10 +468,11 @@ class ChatPanel(QWidget):
             if self.auto_read.isChecked() and self.isVisible():self.read_aloud(plan_text(plan))
         else:
             self.finish_turn('complete',answer)
-            brief=re.sub(r'^[\s#*\-\d.]+','',answer.strip()).split('\n')[0][:85]
+            clean= parse_actions(answer)[0]
+            brief=re.sub(r'^[\s#*\-\d.]+','',clean.strip()).split('\n')[0][:85]
             self.reply_for_pet.emit(brief or '我把建议写在聊天面板里啦。')
             self.status.setText('回答已达到本次长度上限，可以继续追问。' if reason=='length' else '回答已保存。')
-            if self.auto_read.isChecked() and self.isVisible():self.read_aloud(answer)
+            if self.auto_read.isChecked() and self.isVisible():self.read_aloud(clean)
 
     def on_error(self,message):
         if self._testing:self._testing=False;self.update_buttons()
@@ -412,16 +494,37 @@ class ChatPanel(QWidget):
                     try:answer=plan_text(parse_plan(answer))
                     except ValueError:answer='已保存的步骤无法解析。'
                 else:answer='正在整理可执行的学习步骤…' if state=='pending' else '步骤未完整生成。'
+            else:answer=parse_actions(answer)[0]
             if not answer:answer='正在等待回答…' if state=='pending' else '没有收到回答。'
             if state=='stopped':answer+='\n［已停止］'
             elif state=='error':answer+='\n［'+turn.get('error','生成失败')+'］'
-            for role,text,color in [('你',turn['user_text'],'#F9EDC9'),('皮卡丘',answer,'#EEF3EC')]:
+            for role,text,color in [('你',turn['user_text'],'#F9EDC9'),('猫咪',answer,'#EEF3EC')]:
                 escaped=html.escape(text).replace('\n','<br>')
                 pieces.append(f'<p style="color:#79591E;font-weight:600">{role}</p><table width="100%" bgcolor="{color}" cellpadding="10"><tr><td>{escaped}</td></tr></table><br>')
         if not pieces:pieces=['<p style="color:#71501D;font-size:17px">今天想一起完成什么？</p><p>可以聊学习问题、拆分目标，或告诉我你卡在哪一步。<br>先到“模型配置”填写你自己的DeepSeek API Key。</p>']
         self.transcript.setHtml(''.join(pieces))
         if near_bottom:scroll.setValue(scroll.maximum())
         else:scroll.setValue(previous_scroll)
+        self.refresh_actions()
+
+    def refresh_actions(self):
+        while self.action_layout.count():
+            child=self.action_layout.takeAt(0).widget()
+            if child:child.deleteLater()
+        latest=next((t for t in reversed(self._turns) if t.get('status')=='complete' and t.get('purpose')!='plan'),None)
+        if self.client.busy or not latest:
+            self.action_area.hide();return
+        actions=parse_actions(latest.get('answer',''))[1]
+        for index,action in enumerate(actions):
+            button=QPushButton(action_label(action));key=(latest['id'],index)
+            button.setEnabled(key not in self._used_actions)
+            button.clicked.connect(lambda checked=False,a=action,k=key,b=button:self.request_action(a,k,b))
+            self.action_layout.addWidget(button)
+        self.action_area.setVisible(bool(actions))
+
+    def request_action(self,action,key,button):
+        if key in self._used_actions:return
+        self._used_actions.add(key);button.setEnabled(False);self.action_requested.emit(action)
 
     def load_plan(self,identifier,plan):
         self._plan_id=identifier;self._plan=plan;self.steps.setRowCount(0)

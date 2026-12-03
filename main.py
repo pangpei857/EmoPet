@@ -1,5 +1,6 @@
 """Run with python main.py or double-click 启动桌宠.cmd."""
 import argparse
+import faulthandler
 import logging
 from pathlib import Path
 import sys
@@ -14,10 +15,33 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
-from study_pet.pikachu import pet_icon
+from study_pet.cat_animation import pet_icon
 from study_pet.storage import Store
 from study_pet.ui import Companion, STYLE
 from study_pet.vision_profiles import DEFAULT_VISION_PROFILE, VISION_PROFILES
+
+
+def run_desktop(app, directory):
+    # The native watchdog can capture stacks even if Qt's event loop stops.
+    try:
+        trace = (directory / 'momo-ui-hang.log').open('ab')
+    except OSError:
+        logging.exception('Could not open the UI hang log')
+        return app.exec()
+
+    with trace:
+        def reset_watchdog():
+            faulthandler.dump_traceback_later(4, file=trace)
+
+        heartbeat = QTimer(app)
+        heartbeat.timeout.connect(reset_watchdog)
+        reset_watchdog()
+        heartbeat.start(1000)
+        try:
+            return app.exec()
+        finally:
+            heartbeat.stop()
+            faulthandler.cancel_dump_traceback_later()
 
 
 def smoke_test(companion, preview):
@@ -80,7 +104,7 @@ def main():
     parser.add_argument("--profile-dir",type=Path,help="Use a separate local profile for desktop interaction testing")
     args=parser.parse_args()
     app=QApplication(sys.argv);app.setApplicationName("MomoStudyPet")
-    app.setOrganizationName("Momo");app.setApplicationDisplayName("雨衣皮卡丘学习搭子")
+    app.setOrganizationName("Momo");app.setApplicationDisplayName("猫咪学习搭子")
     app.setQuitOnLastWindowClosed(False);app.setStyle("Fusion");app.setStyleSheet(STYLE)
     app_font=QFont("Microsoft YaHei UI",10)
     app_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
@@ -163,7 +187,7 @@ def main():
         QTimer.singleShot(250,run_test)
         app.exec();logging.shutdown();temporary.cleanup()
         return result["code"]
-    return app.exec()
+    return run_desktop(app, directory)
 
 
 if __name__=="__main__":
@@ -171,8 +195,8 @@ if __name__=="__main__":
     except Exception:
         if any(flag in sys.argv for flag in ('--smoke-test','--vision-smoke-test','--companion-smoke-test','--chat-smoke-test','--music-smoke-test')):
             raise
-        logging.exception("皮卡丘启动失败")
+        logging.exception("桌宠启动失败")
         from PySide6.QtWidgets import QMessageBox
         app=QApplication.instance() or QApplication(sys.argv)
-        QMessageBox.critical(None,"皮卡丘启动失败","程序遇到了问题，请查看本地应用数据中的 momo.log，或从终端运行 main.py。")
+        QMessageBox.critical(None,"桌宠启动失败","程序遇到了问题，请查看本地应用数据中的 momo.log，或从终端运行 main.py。")
         raise

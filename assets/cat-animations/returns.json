@@ -1,0 +1,96 @@
+{
+  "fps": 30,
+  "frames": 7,
+  "clips": {
+    "pet": {
+      "idle_frame": 45,
+      "frames": 7,
+      "bounds": [
+        150,
+        149,
+        269,
+        345
+      ]
+    },
+    "poke": {
+      "idle_frame": 45,
+      "frames": 7,
+      "bounds": [
+        123,
+        152,
+        311,
+        345
+      ]
+    },
+    "tail": {
+      "idle_frame": 45,
+      "frames": 7,
+      "bounds": [
+        99,
+        151,
+        343,
+        344
+      ]
+    },
+    "care": {
+      "idle_frame": 4,
+      "frames": 7,
+      "bounds": [
+        149,
+        137,
+        274,
+        358
+      ]
+    },
+    "remind": {
+      "idle_frame": 17,
+      "frames": 7,
+      "bounds": [
+        151,
+        135,
+        297,
+        359
+      ]
+    },
+    "encourage": {
+      "idle_frame": 45,
+      "frames": 9,
+      "bounds": [
+        143,
+        81,
+        275,
+        413
+      ]
+    },
+    "walk": {
+      "idle_frame": 53,
+      "frames": 9,
+      "bounds": [
+        15,
+        145,
+        481,
+        348
+      ]
+    },
+    "stretch": {
+      "idle_frame": 54,
+      "frames": 9,
+      "bounds": [
+        109,
+        144,
+        358,
+        351
+      ]
+    },
+    "groom": {
+      "idle_frame": 45,
+      "frames": 7,
+      "bounds": [
+        151,
+        151,
+        268,
+        342
+      ]
+    }
+  }
+}

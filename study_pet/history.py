@@ -17,17 +17,18 @@ RESPONSE_LABELS={'research':'我在查资料','false_positive':'这次识别错�
     'rest_now':'现在休息','later':'再学10分钟','dismiss':'知道了','help':'帮我拆解',
     'thinking':'我在思考','paper':'我在看书写字','talk':'想聊一聊'}
 KIND_LABELS={'phone':'手机提醒','care':'眉部关怀','head_down':'低头关怀','break_due':'休息关怀',
-    'sigh':'声音关怀'}
+    'sigh':'声音关怀','confused':'困惑关怀','distracted':'分心提醒'}
 BEHAVIOR_LABELS={'presence':'在位','away':'离位','unknown':'无法判断','phone':'疑似手机使用',
-    'care':'持续眉部动作','head_down':'持续低头'}
+    'care':'持续眉部动作','head_down':'持续低头','confused':'疑似卡壳困惑','distracted':'疑似注意力分散'}
 
 
 def response_allowed(kind,response):
     if kind=='break_due':return response in {'rest_now','later','dismiss'}
-    if response in {'false_positive','snooze'}:return kind in {'phone','care','head_down','sigh'}
+    if response in {'false_positive','snooze'}:return kind in {'phone','care','head_down','sigh','confused','distracted'}
     if kind=='phone':return response=='research'
+    if kind=='distracted':return response in {'research','rest_now'}
     if kind=='head_down':return response=='paper'
-    return kind in {'care','sigh'} and response in {'help','thinking','talk'}
+    return kind in {'care','sigh','confused'} and response in {'help','thinking','talk'}
 
 
 def utc_now():return datetime.now(timezone.utc)
@@ -224,7 +225,7 @@ class HistoryStore:
         return self._run(lambda conn:(dict(row) if (row:=conn.execute('SELECT * FROM sessions WHERE id=?',(session_id,)).fetchone()) else None))
 
     def add_reminder(self,kind,text,source='vision',session_id=None,behavior_id=None,*,learning_mode=None):
-        if kind not in KIND_LABELS or source not in {'vision','audio','example','coach'}:raise ValueError('Unknown reminder type')
+        if kind not in KIND_LABELS or source not in {'vision','audio','example','coach','multimodal','activity'}:raise ValueError('Unknown reminder type')
         event_id=uuid4().hex
         def apply(conn):
             linked=session_id if source!='example' and session_id and conn.execute('SELECT 1 FROM sessions WHERE id=?',(session_id,)).fetchone() else None

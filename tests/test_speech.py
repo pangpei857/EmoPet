@@ -118,8 +118,7 @@ class SpeechAndMemoryChatTests(unittest.TestCase):
         self.panel.update_context_label()
         self.assertIn(self.memory, self.panel.memory_check.toolTip())
         self.assertTrue(self.panel.memory_check.isEnabled())
-        self.assertFalse(self.panel.memory_check.isChecked())
-        self.panel.memory_check.setChecked(True)
+        self.assertTrue(self.panel.memory_check.isChecked())
         self.panel.composer.setPlainText("继续学习")
         self.memory = "偏好二"
         with patch.object(self.panel.vault, "load", return_value="test-key"), \
@@ -131,4 +130,4 @@ class SpeechAndMemoryChatTests(unittest.TestCase):
             self.assertTrue(self.panel.send())
             messages = send.call_args.args[2]
             self.assertIn(self.memory, messages[0]["content"])
-            self.assertFalse(self.panel.memory_check.isChecked())
+            self.assertTrue(self.panel.memory_check.isChecked())

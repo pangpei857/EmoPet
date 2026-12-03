@@ -6,11 +6,11 @@ import time
 from unittest.mock import patch
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QImage, QMouseEvent, QPainter, QWheelEvent
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
-from study_pet.pikachu import ART_WIDTH, ART_HEIGHT, draw_pikachu
+from study_pet.cat_animation import animations, draw_cat, idle_returns, portrait
+from study_pet.pikachu import ACTION_LABELS, ART_WIDTH, ART_HEIGHT
 from study_pet.gaze import EYE_MID_X, EYE_MID_Y, gaze_direction
-from study_pet.raincoat import EYES
 from study_pet.storage import Store
 from study_pet.ui import Companion, STYLE
 
@@ -20,7 +20,7 @@ APP.setQuitOnLastWindowClosed(False);APP.setStyleSheet(STYLE)
 
 class PetInteractions(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory(prefix="pikachu-test-")
+        self.temp=tempfile.TemporaryDirectory(prefix="cat-pet-test-")
         self.c=Companion(Store(Path(self.temp.name)),tray_enabled=False)
         self.c.panel.hide();APP.processEvents()
 
@@ -32,8 +32,8 @@ class PetInteractions(unittest.TestCase):
         APP.processEvents();self.temp.cleanup()
 
     def point(self,x,y):
-        w=self.c.pet.canvas
-        return QPoint(round(x/ART_WIDTH*w.width()),round(y/ART_HEIGHT*w.height()))
+        view=self.c.pet.canvas.reference_bounds()
+        return QPoint(round(view.x()+x/ART_WIDTH*view.width()),round(view.y()+y/ART_HEIGHT*view.height()))
 
     def click_canvas(self,point):
         canvas=self.c.pet.canvas
@@ -47,7 +47,10 @@ class PetInteractions(unittest.TestCase):
         for scale in (70,125):
             self.c.pet.set_scale(scale);APP.processEvents()
             for x,y,mood in ((138,100,"pet"),(142,233,"poke"),(230,224,"tail")):
-                self.assertTrue(self.c.pet.canvas._shape.contains(QPointF(x,y)),(x,y))
+                image=portrait()
+                view=animations()['idle'].reference_rect(QRectF(image.rect()))
+                self.assertGreater(image.pixelColor(round(view.x()+x/ART_WIDTH*view.width()),
+                                                    round(view.y()+y/ART_HEIGHT*view.height())).alpha(),200)
                 self.click_canvas(self.point(x,y))
                 QTest.qWait(APP.doubleClickInterval()+65)
                 self.assertEqual(self.c.pet.canvas.mood,mood,(scale,x,y,self.c.pet.canvas._touch_region,self.c.pet.canvas.size()))
@@ -135,8 +138,11 @@ class PetInteractions(unittest.TestCase):
         pet.say('这是一段需要多行显示的陪伴提示。'*30,'care')
         self.assertGreater(pet.height(),compact_height)
         anchor=pet.foot_anchor()
+        QTest.mouseMove(pet.canvas,self.point(140,233))
+        APP.processEvents()
+        timeout=QSignalSpy(pet._bubble_timer.timeout)
         pet.bubble.hovering=False;pet._bubble_timer.start(15)
-        QTest.qWait(70)
+        self.assertTrue(timeout.wait(1000))
         self.assertFalse(pet.bubble.isVisible())
         self.assertEqual(pet.height(),compact_height)
         self.assertEqual(pet.bubble.raw_text,'')
@@ -193,7 +199,7 @@ class PetInteractions(unittest.TestCase):
         for scale in (70,100,150):
             self.c.pet.set_scale(scale);APP.processEvents()
             canvas.gaze=(0.,0.)
-            below=QPoint(round(EYE_MID_X/ART_WIDTH*canvas.width()),canvas.height()*2)
+            below=QPoint(self.point(EYE_MID_X,EYE_MID_Y).x(),canvas.height()*2)
             with patch("study_pet.pikachu.QCursor.pos",return_value=canvas.mapToGlobal(below)):
                 canvas._last_frame=time.monotonic()-.2
                 canvas.advance()
@@ -201,41 +207,106 @@ class PetInteractions(unittest.TestCase):
             self.assertLess(abs(canvas.gaze[0]),.02)
 
     def test_visible_pupils_move_up_and_down(self):
+        animation=animations()['idle']
+        index=next(i for i,eyes in enumerate(animation.eyes) if eyes)
+        cx,cy=map(round,animation.eyes[index][0])
         centers=[]
-        for y in (-300,EYE_MID_Y,600):
-            image=QImage(280,300,QImage.Format.Format_ARGB32);image.fill(Qt.GlobalColor.transparent)
+        for y in (-600,600):
+            image=QImage(animation.width,animation.height,QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.transparent)
             painter=QPainter(image)
-            draw_pikachu(painter,QRectF(0,0,280,300),0.,"idle",gaze_direction(EYE_MID_X,y))
+            draw_cat(painter,QRectF(image.rect()),(index+.1)/animation.fps,"idle",gaze_direction(EYE_MID_X,y))
             painter.end()
-            highlight_y=[]
-            eye=EYES[0][0]
-            for row in range(round((eye.top()+4)*300/800),round((eye.bottom()-4)*300/800)):
-                for col in range(round((eye.left()+4)*280/736),round((eye.right()-4)*280/736)):
-                    color=image.pixelColor(col,row)
-                    channels=(color.red(),color.green(),color.blue())
-                    if color.alpha()>200 and channels[0]>225 and channels[1]>180 and channels[2]>140:highlight_y.append(row)
-            self.assertTrue(highlight_y)
-            centers.append(sum(highlight_y)/len(highlight_y))
-        self.assertGreater(centers[1]-centers[0],.5)
-        self.assertGreater(centers[2]-centers[1],.5)
+            pupil=[(row,256-image.pixelColor(col,row).value()) for row in range(cy-4,cy+5)
+                   for col in range(cx-4,cx+5)]
+            centers.append(sum(row*darkness for row,darkness in pupil)/sum(darkness for _,darkness in pupil))
+        self.assertGreater(centers[1]-centers[0],.05)
 
-    def test_reference_background_and_leaf_are_not_rendered(self):
-        image=QImage(280,300,QImage.Format.Format_ARGB32);image.fill(Qt.GlobalColor.transparent)
-        p=QPainter(image);draw_pikachu(p,QRectF(0,0,280,300),0.,'idle');p.end()
+    def test_cat_renders_on_a_transparent_canvas(self):
+        idle=animations()['idle']
+        image=QImage(idle.width,idle.height,QImage.Format.Format_ARGB32);image.fill(Qt.GlobalColor.transparent)
+        view=idle.reference_rect(QRectF(image.rect()))
+        p=QPainter(image);draw_cat(p,QRectF(image.rect()),0.,'idle');p.end()
         for x,y in ((0,0),(25,135),(240,140),(20,280)):
+            x,y=round(view.x()+x/ART_WIDTH*view.width()),round(view.y()+y/ART_HEIGHT*view.height())
             self.assertEqual(image.pixelColor(x,y).alpha(),0,(x,y))
-        self.assertEqual(image.pixelColor(115,235).alpha(),255)
+        left=round(view.x()+115/ART_WIDTH*view.width())
+        top=round(view.y()+235/ART_HEIGHT*view.height())
+        self.assertEqual(image.pixelColor(left,top).alpha(),255)
 
-    def test_four_actions_have_distinct_frames_and_return_to_idle(self):
+    def test_expanded_action_canvas_preserves_the_idle_display_scale(self):
+        canvas=self.c.pet.canvas
+        for scale in (70,100,160):
+            self.c.pet.set_scale(scale)
+            factor=self.c.pet.scale_percent/100
+            view=canvas.reference_bounds()
+            self.assertAlmostEqual(view.width(),260*factor,delta=1)
+            self.assertAlmostEqual(view.height(),278*factor,delta=1)
+            self.assertGreater(view.x(),0)
+            self.assertGreater(view.y(),0)
+
+    def test_menu_plays_all_eleven_distinct_actions_and_returns_to_idle(self):
         frames=set()
-        for key in ("idle","care","remind","encourage"):
-            self.c.perform_action(key);APP.processEvents()
+        menu=next(action.menu() for action in self.c.tray_menu.actions() if action.text()=="互动动作")
+        self.assertEqual([action.text() for action in menu.actions()],list(ACTION_LABELS.values()))
+        for key,action in zip(ACTION_LABELS,menu.actions()):
+            action.trigger();APP.processEvents()
             self.assertEqual(self.c.pet.canvas.mood,key)
             frame=self.c.pet.canvas.grab().toImage()
             frames.add(bytes(frame.constBits()))
-        self.assertEqual(len(frames),4)
+        self.assertEqual(len(frames),11)
         self.c.pet.canvas.set_action("care",15);QTest.qWait(80)
         self.assertEqual(self.c.pet.canvas.mood,"idle")
+
+    def test_finished_head_rub_blends_into_matching_idle_pose(self):
+        canvas=self.c.pet.canvas
+        canvas.set_action("pet")
+        canvas._mood_started-=animations()["pet"].milliseconds/1000
+        canvas._action_until=time.monotonic()-.01
+        canvas.advance()
+        self.assertEqual(canvas.mood,"idle")
+        transition, start=canvas._idle_return
+        self.assertEqual(transition,idle_returns()["pet"])
+        self.assertAlmostEqual(start+transition.duration-canvas._mood_started,
+                               transition.idle_frame/animations()["idle"].fps)
+        first_frame=canvas.grab().toImage()
+        canvas._idle_return=(transition,start-.13)
+        mid_frame=canvas.grab().toImage()
+        self.assertNotEqual(bytes(first_frame.constBits()),bytes(mid_frame.constBits()))
+        canvas.set_action("care")
+        self.assertIsNone(canvas._idle_return)
+        self.assertEqual(canvas.mood,"care")
+
+    def test_shortened_action_does_not_jump_to_its_final_pose(self):
+        canvas=self.c.pet.canvas
+        canvas.set_action("pet",15)
+        canvas._action_until=time.monotonic()-.01
+        canvas.advance()
+        self.assertEqual(canvas.mood,"idle")
+        self.assertIsNone(canvas._idle_return)
+
+    def test_ambient_actions_and_rest_are_driven_by_learning_state(self):
+        pet=self.c.pet
+        canvas=pet.canvas
+        pet._mood_timer.stop()
+        canvas.clear_action()
+        canvas.hovering=False
+        canvas._ambient_at=0.
+        canvas.advance()
+        self.assertEqual(canvas.mood,"stretch")
+        self.c.begin("focus")
+        self.assertEqual(canvas.mood,"encourage")
+        pet._mood_timer.stop()
+        canvas.clear_action()
+        canvas._ambient_at=0.
+        canvas.advance()
+        self.assertEqual(canvas.mood,"idle")
+        self.c.begin("break")
+        self.assertEqual(canvas.mood,"rest")
+        self.c.perform_action("care")
+        canvas._action_until=time.monotonic()-.1
+        canvas.advance()
+        self.assertEqual(canvas.mood,"rest")
 
     def test_transparency_bubble_close_and_tray_menu_restore(self):
         pet=self.c.pet;self.c.sync_menu()

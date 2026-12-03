@@ -21,6 +21,7 @@ class SummaryService(QObject):
         self.client.completed.connect(self._completed);self.client.failed.connect(self._failed)
         self.client.stopped.connect(lambda _:self._failed('生成已停止，已保留本地统计版。'))
         self._request=None
+        self.memory=None  # Optional LongTermMemory; consolidates finished rounds.
 
     def ensure(self,scope,target):
         facts=build_facts(self.history,self.chats,scope,str(target))
@@ -28,6 +29,14 @@ class SummaryService(QObject):
         self.history.save_learning_summary(scope,str(target),facts,local_summary(facts))
         result=self.history.learning_summary(scope,str(target))
         return result
+
+    def consolidate(self,session_id,ai_data=None):
+        """Merge a finished round into long-term memory (idempotent through dedupe)."""
+        if self.memory is None:return 0
+        row=self.history.session(session_id)
+        if not row or row['kind']!='focus' or row['status'] in {'running','paused'}:return 0
+        facts=build_facts(self.history,self.chats,'session',str(session_id))
+        return self.memory.consolidate_session(facts,ai_data) if facts else 0
 
     def ensure_session(self,session_id):return self.ensure('session',session_id)
 
@@ -63,6 +72,7 @@ class SummaryService(QObject):
             # A late answer may not overwrite a newer facts snapshot after a correction.
             self.ensure(scope,target)
             accepted=self.history.save_ai_summary(scope,target,digest,ai_summary_text(data),model=model)
+            if accepted and scope=='session':self.consolidate(target,data)
             message='DeepSeek复盘已保存。' if accepted else '记录已更新，本次旧复盘未覆盖最新统计；可重新生成。'
             self._request=None;self.status_changed.emit(message);self.updated.emit(scope,target)
         except ValueError as error:self._failed(str(error))

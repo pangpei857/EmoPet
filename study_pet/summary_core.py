@@ -92,6 +92,13 @@ def local_summary(facts):
         if item['research']:text+=f"，其中 {item['research']} 段标记为查资料"
         if item['corrected']:text+=f"；已排除误报 {item['corrected']} 段"
         lines.append(text+'。')
+    for kind in ('confused','distracted'):
+        if kind not in facts['behaviors']:continue
+        item=facts['behaviors'][kind]
+        text=f"{BEHAVIOR_LABELS[kind]}：{item['count']} 段，{duration_text(item['seconds'])}"
+        if item['research']:text+=f"，其中 {item['research']} 段标记为查资料"
+        if item['corrected']:text+=f"；已排除误报 {item['corrected']} 段"
+        lines.append(text+'。')
     complete=[t for t in facts['chats'] if t['status']=='complete']
     lines.append(f"已关联问答 {len(facts['chats'])} 轮，其中完整回答 {len(complete)} 轮。")
     for turn in complete[-3:]:lines.append('讨论问题：'+' '.join(turn['question'].split())[:120])
