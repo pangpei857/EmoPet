@@ -1,6 +1,11 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+if exist "%~dp0dist-current\Momo\Momo.exe" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\start_pet.ps1"
+    if errorlevel 1 pause
+    exit /b %errorlevel%
+)
 if exist "%~dp0dist\Momo\Momo.exe" (
     start "" "%~dp0dist\Momo\Momo.exe"
     exit /b

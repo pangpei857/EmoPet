@@ -133,6 +133,17 @@ class PetInteractions(unittest.TestCase):
         self.assertEqual(pet.canvas.mood,'encourage')
         self.assertFalse(self.c.store.get('bubbles'))
 
+    def test_short_bubble_shrinks_and_centers_text(self):
+        pet=self.c.pet;pet.set_scale(70)
+        pet.say('呼噜……好舒服。','care');APP.processEvents()
+        short_width=pet.bubble.width()
+        self.assertLess(short_width,round(294*.7))
+        self.assertFalse(pet.bubble.close_button.isVisible())
+        body_center=(pet.bubble.height()-17)/2
+        self.assertAlmostEqual(pet.bubble.label.geometry().center().y(),body_center,delta=5)
+        pet.say('你昨天说感冒了，今天感觉好一些了吗？需要先休息一会儿吗？','care')
+        self.assertGreater(pet.bubble.width(),short_width)
+
     def test_expired_long_bubble_compacts_without_moving_character(self):
         pet=self.c.pet;pet.dismiss_bubble();compact_height=pet.height()
         pet.say('这是一段需要多行显示的陪伴提示。'*30,'care')

@@ -54,6 +54,12 @@ class BrowSignal:
 
 def head_down(o,settings):
     f=o.primary_features
+    if o.head_model_enabled:
+        if (not o.frame_ok or not o.has_primary or o.head_pitch is None
+                or settings.neutral_head_pitch is None):return None
+        if o.head_yaw is None or abs(o.head_yaw)>75:return None
+        difference=(o.head_pitch-settings.neutral_head_pitch+180.)%360.-180.
+        return difference>=18.
     if (not o.frame_ok or not o.has_primary or f is None or not f.quality_ok or f.pitch is None
         or settings.neutral_pitch is None):return None
     if f.yaw is None or abs(f.yaw)>72:return None

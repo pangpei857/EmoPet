@@ -58,7 +58,7 @@ def enumerate_devices(output):
 
 
 def run_analysis(latest,stop,output,message,model_profile=DEFAULT_VISION_PROFILE):
-    engine=None;analysis=None;body=None
+    engine=None;analysis=None;body=None;head=None
     try:
         from .vision import MODEL_DIR, VisionEngine, PhoneDetector
         from .vision_pipeline import OBJECT_INTERVAL_SECONDS, ParallelAnalysis
@@ -67,6 +67,12 @@ def run_analysis(latest,stop,output,message,model_profile=DEFAULT_VISION_PROFILE
         if stop.is_set():return
         phone=PhoneDetector(MODEL_DIR/profile.detector_file, slice_phones=profile.slice_phones,
                             slice_budget=OBJECT_INTERVAL_SECONDS)
+        if profile.head_model == 'semiuhpe':
+            from .head_pose import MODEL_FILE, SemiUHPEHead
+            model_path = MODEL_DIR / MODEL_FILE
+            if not model_path.is_file():
+                raise FileNotFoundError(f'缺少头部姿态模型 {MODEL_FILE}。请使用完整的应用文件夹。')
+            head = SemiUHPEHead(model_path)
         if stop.is_set():return
         if profile.body_model is not None:
             from .body_pose import MEDIAPIPE_POSE_FILE, RTMPOSE_FILE, MediaPipeBody, RTMPoseBody
@@ -77,7 +83,7 @@ def run_analysis(latest,stop,output,message,model_profile=DEFAULT_VISION_PROFILE
                 raise FileNotFoundError(f'缺少身体姿态模型 {filename}。请使用完整的应用文件夹。')
             body = estimator(model_path)
         if stop.is_set():return
-        analysis=ParallelAnalysis(latest,engine,phone,stop,lambda item:offer(output,item),body=body)
+        analysis=ParallelAnalysis(latest,engine,phone,stop,lambda item:offer(output,item),body=body,head=head)
         analysis.start()
         offer(output,{'type':'ready','text':f'{message} · {profile.label}'})
         stop.wait()
@@ -91,6 +97,7 @@ def run_analysis(latest,stop,output,message,model_profile=DEFAULT_VISION_PROFILE
         closed=analysis is None or analysis.close()
         if engine is not None and closed:engine.close()
         if body is not None and closed:body.close()
+        if head is not None and closed:head.close()
 
 
 def capture_loop(output,stop,source,backend=700,preview_output=None,*,native_format=False,

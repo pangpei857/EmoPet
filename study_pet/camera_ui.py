@@ -440,6 +440,9 @@ class CameraPanel(QWidget):
                 if not calibration.stable:
                     self.notice.setText('校准期间姿态或表情波动较大，未应用。请保持同一学习姿态后重试。')
                     self.update_diagnostics();return
+                if self._calibration_mode!='frown' and o.head_model_enabled and calibration.median_head_pitch() is None:
+                    self.notice.setText('头部姿态样本不足，未应用校准。请保持头部完整入镜后重试。')
+                    self.update_diagnostics();return
                 if self._calibration_mode=='frown':
                     if value-s.baseline<max(.08,calibration.noise*3,s.baseline_noise*3):
                         self.notice.setText('皱眉与自然表情未能可靠区分，未应用动作校准。请改善光照、适度调整视角后重试。')
@@ -454,6 +457,7 @@ class CameraPanel(QWidget):
                 else:
                     s.baseline=value;s.baseline_noise=calibration.noise
                     s.neutral_yaw=calibration.median_feature('yaw');s.neutral_pitch=calibration.median_feature('pitch')
+                    s.neutral_head_pitch=calibration.median_head_pitch() if o.head_model_enabled else None
                     s.neutral_roll=calibration.median_feature('roll')
                     s.neutral_geometry=calibration.median_feature('brow_geometry')
                     s.frown_baseline=None;s.frown_geometry=None
@@ -530,6 +534,15 @@ class CameraPanel(QWidget):
             elif feature.yaw is not None and feature.pitch is not None:
                 delta='尚未校准学习姿态' if self.settings.neutral_pitch is None else f'相对俯仰 {feature.pitch-self.settings.neutral_pitch:+.0f}°'
                 self.details.setText(self.details.text()+f'\n当前左右 {feature.yaw:.0f}° · {delta}')
+        if o.head_model_enabled:
+            if o.head_pitch is None:
+                head_text='等待单人头部姿态'
+            elif self.settings.neutral_head_pitch is None:
+                head_text=f'俯仰 {o.head_pitch:+.0f}° · 请先校准学习姿态'
+            else:
+                difference=(o.head_pitch-self.settings.neutral_head_pitch+180.)%360.-180.
+                head_text=f'俯仰 {o.head_pitch:+.0f}° · 相对校准 {difference:+.0f}°'
+            self.details.setText(self.details.text()+f'\nSemiUHPE 头部：{head_text}')
         if VISION_PROFILES[self.settings.model_profile].body_model is not None:
             visible=sum(score >= BODY_POINT_MIN_SCORE for _,_,score in o.body_points)
             if o.user_state=='multiple' or (o.person_fresh and len(o.persons)>1):

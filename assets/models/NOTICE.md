@@ -20,6 +20,12 @@
   SDK export in https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose.
   The SDK preprocessing parameters are applied by the app, and the OpenMMLab
   license is included as `MMPOSE-LICENSE.txt`.
+- Optional head pose: SemiUHPE ResNet50 DAD-COCOHead weights from
+  https://huggingface.co/HoyerChou/SemiUHPE/blob/main/DAD-COCOHead-ResNet50-best.pth,
+  exported locally to FP32 ONNX with `tools/export_semiuhpe.py`. The official
+  project is https://github.com/hnuzhy/SemiUHPE and its GPL-3.0 license is
+  included as `SEMIUHPE-LICENSE.txt`. The model runs locally on a crop of the
+  tracked face; no camera frames are uploaded.
 
 Downloaded file hashes and byte counts are recorded in `manifest.json`.
 Runtime packages retain their bundled license and metadata files in the complete

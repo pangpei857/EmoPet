@@ -53,11 +53,12 @@ class RateMeter:
 
 class ParallelAnalysis:
     """Independent face/hand (15 Hz) and object/body (3 Hz) consumers."""
-    def __init__(self,frames,features,phone,stop,emit,*,body=None):
+    def __init__(self,frames,features,phone,stop,emit,*,body=None,head=None):
         self.frames=frames;self.features=features;self.phone=phone
         self.stop=stop;self.emit=emit;self.phone_lock=threading.Lock()
         self.phone_result=None;self.threads=[]
         self.body = body
+        self.head = head
 
     def start(self):
         for name,target in (('vision-face-hand',self.face_loop),('vision-phone',self.phone_loop)):
@@ -96,6 +97,7 @@ class ParallelAnalysis:
 
     def face_loop(self):
         sequence=0;rate=RateMeter();tracker=PrimaryFaceTracker()
+        head_result=None;last_head_attempt=-float('inf')
         while not self.stop.is_set():
             frame=self.frames.next(sequence,self.stop)
             if frame is None:continue
@@ -109,6 +111,23 @@ class ParallelAnalysis:
                 if len(phone)>6:values.update(body_points=phone[5],body_ms=phone[6])
             observation=replace(observation,**values).freshened(time.monotonic())
             observation=tracker.update(observation)
+            if self.head is not None:
+                if (observation.has_primary and observation.frame_ok
+                        and started-last_head_attempt>=OBJECT_INTERVAL_SECONDS):
+                    last_head_attempt=started
+                    head_started=time.monotonic()
+                    face=observation.faces[observation.primary_face]
+                    angles=self.head.estimate(frame.image,face)
+                    head_result=(observation.timestamp,observation.primary_id,angles,
+                                 (time.monotonic()-head_started)*1000) if angles is not None else None
+                if (head_result is not None and observation.has_primary
+                        and head_result[1]==observation.primary_id
+                        and 0<=observation.timestamp-head_result[0]<=.9):
+                    observation=replace(observation,head_pitch=head_result[2][0],
+                        head_yaw=head_result[2][1],head_roll=head_result[2][2],
+                        head_timestamp=head_result[0],head_ms=head_result[3],head_model_enabled=True)
+                else:
+                    observation=replace(observation,head_model_enabled=True)
             if not self.stop.is_set():self.emit({'type':'observation','observation':observation})
             self.stop.wait(max(0.,1/15-(time.monotonic()-started)))
 

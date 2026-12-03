@@ -130,7 +130,8 @@ class ProactiveCoach:
             self._break_notified = True
         return event
 
-    def choose(self, event, *, now=None, enabled=True, visible=True, snoozed=False):
+    def choose(self, event, *, now=None, enabled=True, visible=True, snoozed=False,
+               review=None):
         value = self._now(now)
         if (value is None or not self.settings.enabled or not enabled
                 or not visible or snoozed):
@@ -145,6 +146,10 @@ class ProactiveCoach:
             return None
         if not self._deliverable(event.kind, value):
             return None
+        if review is not None:
+            event = review(event)
+            if event is None:
+                return None
         return self._record_delivery(event, value)
 
     def update(self, *, focus_active, rest_active=False, enabled=True,

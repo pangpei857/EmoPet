@@ -42,6 +42,13 @@
     "purpose": "OpenMMLab RTMPose-s Body7, COCO-17 SimCC keypoints, FP32 ONNX 192x256"
   },
   {
+    "file": "semiuhpe_resnet50.onnx",
+    "bytes": 98425963,
+    "sha256": "8daaf0fba000d66e93593648a701b97513b708465fb14936f93f30e90bb40623",
+    "source": "https://huggingface.co/HoyerChou/SemiUHPE/resolve/main/DAD-COCOHead-ResNet50-best.pth",
+    "purpose": "SemiUHPE DAD-3DHeads/COCOHead ResNet50 head rotation regression, exported to FP32 ONNX 224x224"
+  },
+  {
     "file": "yamnet.tflite",
     "bytes": 4126810,
     "sha256": "4d8b4a53282dc83ef04e3e7dbc4fbc98082e34e44ed798e16c3a0cdd4c584faf",

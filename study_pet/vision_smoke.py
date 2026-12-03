@@ -54,13 +54,15 @@ def run(companion,preview=None,fixtures=None,model_profile=DEFAULT_VISION_PROFIL
             assert controller.start(str(path),model_profile=model_profile)
             deadline=time.monotonic()+35
             needs_pose=profile.body_model is not None and portrait is not None
+            needs_head=profile.head_model is not None and portrait is not None
             def visible_points(observation):
                 return sum(point[2]>=BODY_POINT_MIN_SCORE for point in observation.body_points)
             while time.monotonic()<deadline and controller.state!='error':
                 enough_frames=len(frames)>=60 and len(observations)>=15
                 has_detection=any(o.phone_timestamp is not None for o in observations)
                 has_pose=not needs_pose or any(visible_points(o)>=4 for o in observations)
-                if enough_frames and has_detection and has_pose:break
+                has_head=not needs_head or any(o.head_pitch is not None for o in observations)
+                if enough_frames and has_detection and has_pose and has_head:break
                 QTest.qWait(10)
             intervals=[(b-a)*1000 for a,b in zip(frame_times[5:],frame_times[6:])]
             phone_times=[o.phone_ms for o in observations if o.phone_ms>0]
@@ -76,6 +78,10 @@ def run(companion,preview=None,fixtures=None,model_profile=DEFAULT_VISION_PROFIL
                 body_times=[o.body_ms for o in observations if o.person_fresh and o.body_ms>0]
                 metrics.update(max_visible_body_points=max(map(visible_points,observations),default=0),
                                median_body_ms=round(statistics.median(body_times),1) if body_times else None)
+            if profile.head_model is not None:
+                head_times=[o.head_ms for o in observations if o.head_pitch is not None and o.head_ms>0]
+                metrics.update(head_observations=sum(o.head_pitch is not None for o in observations),
+                               median_head_ms=round(statistics.median(head_times),1) if head_times else None)
             if preview:
                 target=Path(preview);target.parent.mkdir(parents=True,exist_ok=True)
                 panel.grab().save(str(target))
@@ -83,8 +89,9 @@ def run(companion,preview=None,fixtures=None,model_profile=DEFAULT_VISION_PROFIL
             assert len(frames)>=60,controller.message
             assert len(observations)>=15,'Independent feature analysis did not publish results'
             assert phone_times,'Independent phone analysis did not publish results'
-            assert profile.label in controller.message, 'Worker did not start the requested profile'
+            assert profile.label in controller.message, f'Worker did not start the requested profile: {controller.message}'
             if needs_pose:assert metrics['max_visible_body_points']>=4, 'Body keypoints were not delivered to the preview'
+            if needs_head:assert metrics['head_observations']>0, 'SemiUHPE head angles were not delivered'
             if portrait is not None:assert any(o.has_primary and o.brow_reliable for o in observations),'Async primary face/blendshape tracking failed'
             # Compare against the actual expensive model, not the arbitrary
             # face-worker rate: a 15 Hz preview and 15 Hz face worker may be

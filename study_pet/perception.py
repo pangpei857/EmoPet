@@ -150,6 +150,12 @@ class Observation:
     brow_active: bool | None = None
     body_points: tuple[tuple[float, float, float], ...] = ()
     body_ms: float = 0.0
+    head_model_enabled: bool = False
+    head_pitch: float | None = None
+    head_yaw: float | None = None
+    head_roll: float | None = None
+    head_timestamp: float | None = None
+    head_ms: float = 0.0
 
     @property
     def user_state(self):
@@ -186,7 +192,9 @@ class Observation:
             body_points=self.body_points if self.person_fresh and phone_fresh and self.frame_ok else (),
             brow_valid=self.brow_valid and face_fresh,
             brow_score=self.brow_score if face_fresh else 0.,
-            eyes_down=self.eyes_down if face_fresh else 0.)
+            eyes_down=self.eyes_down if face_fresh else 0.,
+            head_pitch=self.head_pitch if face_fresh and self.head_timestamp is not None
+                and 0<=now-self.head_timestamp<=.9 else None)
 
     @property
     def phone_near_hand(self):
@@ -241,6 +249,7 @@ class VisionSettings:
     neutral_yaw: float | None = None
     neutral_pitch: float | None = None
     neutral_roll: float | None = None
+    neutral_head_pitch: float | None = None
     baseline_noise: float = 0.
     head_enabled: bool = True
     head_seconds: int = 30
@@ -263,7 +272,8 @@ class VisionSettings:
             if isinstance(value,(int,float)) and math.isfinite(value):setattr(result,key,max(lo,min(hi,int(value))))
         for key,lo,hi in (('brow_threshold',.10,.95),('baseline',0.,1.),('frown_baseline',0.,1.),
             ('neutral_geometry',0.,3.),('frown_geometry',0.,3.),('neutral_yaw',-90.,90.),
-            ('neutral_pitch',-90.,90.),('neutral_roll',-90.,90.),('baseline_noise',0.,1.)):
+            ('neutral_pitch',-90.,90.),('neutral_roll',-90.,90.),
+            ('neutral_head_pitch',-180.,180.),('baseline_noise',0.,1.)):
             value=data.get(key)
             if isinstance(value,(int,float)) and math.isfinite(value):setattr(result,key,max(lo,min(hi,float(value))))
         if data.get('learning_mode') in {'computer','paper','mixed'}:result.learning_mode=data['learning_mode']
@@ -438,20 +448,28 @@ class BrowCalibration:
     """A short neutral-expression baseline, without storing any face images."""
     def __init__(self):
         self.samples=[];self.started=None;self.features=[];self.last=None;self.primary=None
+        self.head_pitches=[];self.head_timestamp=None
 
     def add(self,observation):
         if not observation.brow_reliable or not observation.face_fresh:
             self.samples=[];self.features=[];self.started=None
+            self.head_pitches=[];self.head_timestamp=None
             self.last=observation.timestamp;return None
         if self.last is not None and not 0<observation.timestamp-self.last<=.9:
             self.samples=[];self.features=[];self.started=None
+            self.head_pitches=[];self.head_timestamp=None
         if self.primary is not None and observation.primary_id is not None and self.primary!=observation.primary_id:
             self.samples=[];self.features=[];self.started=None
+            self.head_pitches=[];self.head_timestamp=None
         self.primary=observation.primary_id
         self.last=observation.timestamp
         if self.started is None:self.started=observation.timestamp
         self.samples.append(observation.brow_score)
         if observation.primary_features is not None:self.features.append(observation.primary_features)
+        if (observation.head_pitch is not None and observation.head_timestamp is not None
+                and observation.head_timestamp!=self.head_timestamp):
+            self.head_pitches.append(observation.head_pitch)
+            self.head_timestamp=observation.head_timestamp
         if observation.timestamp-self.started>=3. and len(self.samples)>=8:
             return float(statistics.median(self.samples))
         return None
@@ -459,6 +477,9 @@ class BrowCalibration:
     def median_feature(self,name):
         values=[getattr(f,name) for f in self.features if getattr(f,name,None) is not None]
         return float(statistics.median(values)) if values else None
+
+    def median_head_pitch(self):
+        return float(statistics.median(self.head_pitches)) if len(self.head_pitches)>=3 else None
 
     @property
     def noise(self):

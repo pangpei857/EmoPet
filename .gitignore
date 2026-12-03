@@ -3,10 +3,13 @@ __pycache__/
 *.py[cod]
 build/
 dist/
+build-current/
+dist-current/
 *.spec
 !Momo.spec
 .artifacts/
 /thesis/
 /交付导出/
+/tmp/
 ~$*
 
