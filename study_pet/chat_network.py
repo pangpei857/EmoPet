@@ -9,6 +9,7 @@ class ChatClient(QObject):
     chunk=Signal(str)
     thinking=Signal()
     completed=Signal(str,str)
+    tool_calls_ready=Signal(str,object,str)
     failed=Signal(str)
     stopped=Signal(str)
 
@@ -16,12 +17,12 @@ class ChatClient(QObject):
         super().__init__(parent);self.manager=QNetworkAccessManager(self);self.reply=None
         self.timeout=QTimer(self);self.timeout.setSingleShot(True);self.timeout.timeout.connect(self._timed_out)
         self.parser=None;self.body=b'';self.cancelled=False;self.problem='';self.probe=False
-        self._finishing=False
+        self._finishing=False;self._retry_without_tools=None
 
     @property
     def busy(self):return self.reply is not None
 
-    def start(self,config,key,messages,purpose='chat',probe=False):
+    def start(self,config,key,messages,purpose='chat',probe=False,tools=None):
         if self.busy:return False
         endpoint=config.validate()
         if not key.strip():raise ValueError('请先在模型配置中填写DeepSeek API Key。')
@@ -32,7 +33,9 @@ class ChatClient(QObject):
         request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
         request.setTransferTimeout(60000)
         self.parser=CompletionParser();self.body=b'';self.cancelled=False;self.problem='';self.probe=probe
-        reply=self.manager.post(request,QByteArray(json.dumps(request_body(config,messages,purpose=purpose,probe=probe),ensure_ascii=False).encode('utf-8')))
+        self._retry_without_tools=(config,key,messages,purpose) if (tools and purpose=='chat' and not probe) else None
+        payload=request_body(config,messages,purpose=purpose,probe=probe,tools=tools)
+        reply=self.manager.post(request,QByteArray(json.dumps(payload,ensure_ascii=False).encode('utf-8')))
         self.reply=reply
         reply.readyRead.connect(lambda:self._read(reply))
         reply.finished.connect(lambda:self._finished(reply))
@@ -66,6 +69,11 @@ class ChatClient(QObject):
         if self.cancelled:result=('stopped',answer)
         elif error:result=('failed',error)
         elif isinstance(status,int) and status!=200:
+            if status in {400,422} and self._retry_without_tools is not None:
+                fallback=self._retry_without_tools;self._retry_without_tools=None
+                reply.deleteLater();self._finishing=False
+                self.start(fallback[0],fallback[1],fallback[2],fallback[3],probe=False,tools=None)
+                return
             result=('failed','接口发生重定向，请直接填写最终的服务地址。' if 300<=status<400 else http_error(status))
         else:
             try:
@@ -75,16 +83,23 @@ class ChatClient(QObject):
                     part=self.parser.finish()
                     if part:self.chunk.emit(part)
                 answer=self.parser.answer;reason=self.parser.finish_reason or 'stop'
+                calls=self.parser.tool_calls
                 if network_error!=QNetworkReply.NetworkError.NoError and not self.parser.done:
                     raise ValueError('网络连接中断或无法连接，请检查网络、代理与服务地址后重试。')
                 if not self.parser.done and self.parser.finish_reason is None:raise ValueError('回答传输中断，已保留收到的部分，可重新发送。')
-                if not answer.strip():raise ValueError('模型没有返回可显示的回答，请重试或调整模型设置。')
-                result=('completed',(answer,reason))
+                if calls:
+                    result=('tool_calls',(answer,calls,self.parser.reasoning_text))
+                elif not answer.strip():
+                    raise ValueError('模型没有返回可显示的回答，请重试或调整模型设置。')
+                else:
+                    result=('completed',(answer,reason))
             except ValueError as error:result=('failed',str(error))
+        self._retry_without_tools=None
         reply.deleteLater()
         self._finishing=False
         kind,payload=result
         if kind=='completed':self.completed.emit(*payload)
+        elif kind=='tool_calls':self.tool_calls_ready.emit(*payload)
         elif kind=='stopped':self.stopped.emit(payload)
         else:self.failed.emit(payload)
 

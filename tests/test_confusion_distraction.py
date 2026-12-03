@@ -76,6 +76,27 @@ class DesktopActivityTests(unittest.TestCase):
         self.assertEqual(classify_window('chrome.exe', 'CS229 Machine Learning Lecture 3 - YouTube'), 'study')
         self.assertEqual(classify_window('python.exe', '猫咪 · 学习面板', is_self=True), 'companion')
 
+    def test_task_and_user_rules_override_generic_window_labels(self):
+        self.assertEqual(classify_window('chrome.exe', '随机过程 第三讲 - 哔哩哔哩',
+                                         goal='学习随机过程'), 'study')
+        self.assertEqual(classify_window('WeChat.exe', '课程讨论群',
+                                         allow_rules=('wechat.exe',)), 'study')
+        self.assertEqual(classify_window('chrome.exe', '资料整理',
+                                         distraction_rules=('资料整理',)), 'entertainment')
+        self.assertEqual(classify_window('chrome.exe', '资料整理',
+                                         allow_rules=('资料整理',),
+                                         distraction_rules=('资料整理',)), 'study')
+        self.assertEqual(classify_window('chrome.exe', '未分类页面'), 'neutral')
+
+    def test_unknown_window_does_not_become_stagnation_evidence(self):
+        tracker = DesktopActivityTracker()
+        for sec in range(75):
+            summary = tracker.update(ActivitySample(float(sec), 'neutral', 'one_window', 30.0))
+        self.assertEqual(summary.study_stagnation_seconds, 0.0)
+        estimator = MultimodalStateEstimator()
+        estimate = estimator.evaluate(74.0, focus_active=True, activity=summary)
+        self.assertIsNone(estimate.feedback_event)
+
     def test_live_windows_probe_returns_privacy_safe_sample(self):
         sample = probe_desktop_activity(10.0)
         self.assertEqual(sample.timestamp, 10.0)

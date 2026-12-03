@@ -16,7 +16,6 @@ using System.Linq;
 using System.Speech.Recognition;
 using System.Text;
 using System.Threading;
-using System.Threading.Tasks;
 
 public static class MomoDictation {
     public static void Run() {
@@ -44,8 +43,12 @@ public static class MomoDictation {
             var words = new StringBuilder();
             Exception failure = null;
             engine.SpeechRecognized += (sender, e) => {
-                if (words.Length < 6000 && !String.IsNullOrWhiteSpace(e.Result.Text))
-                    words.Append(e.Result.Text.Trim());
+                if (words.Length < 6000 && !String.IsNullOrWhiteSpace(e.Result.Text)) {
+                    var text = e.Result.Text.Trim();
+                    words.Append(text);
+                    Console.WriteLine("PART " + Convert.ToBase64String(Encoding.UTF8.GetBytes(text)));
+                    Console.Out.Flush();
+                }
             };
             engine.RecognizeCompleted += (sender, e) => {
                 failure = e.Error;
@@ -54,24 +57,19 @@ public static class MomoDictation {
             engine.RecognizeAsync(RecognizeMode.Multiple);
             Console.WriteLine("READY");
             Console.Out.Flush();
-            var stop = Task.Factory.StartNew(() => Console.ReadLine(), TaskCreationOptions.LongRunning);
-            int ended = WaitHandle.WaitAny(new WaitHandle[] { completed, ((IAsyncResult)stop).AsyncWaitHandle });
-            if (ended == 1 && !completed.WaitOne(0)) {
-                engine.RecognizeAsyncStop();
-                if (!completed.WaitOne(4000)) {
-                    Console.WriteLine("ERROR DICTATION_TIMEOUT");
-                    return;
-                }
-            }
+            completed.WaitOne();
             if (failure != null) {
                 Console.WriteLine("ERROR MICROPHONE_UNAVAILABLE");
+                Console.Out.Flush();
                 return;
             }
             if (words.Length == 0) {
                 Console.WriteLine("ERROR NO_SPEECH");
+                Console.Out.Flush();
                 return;
             }
             Console.WriteLine("TEXT " + Convert.ToBase64String(Encoding.UTF8.GetBytes(words.ToString())));
+            Console.Out.Flush();
         }
     }
 }
@@ -164,9 +162,9 @@ class LocalSpeech(QObject):
             self.cancel()
             return True
         self._set_state("finishing")
-        self._process.write(b"stop\n")
-        self._process.closeWriteChannel()
-        self._timer.start(7000)
+        self._user_stopped = True
+        self._process.kill()
+        self._timer.start(2000)
         return True
 
     def speak(self, text):
@@ -218,6 +216,8 @@ class LocalSpeech(QObject):
         self._output = bytearray()
         self._terminal = None
         self._cancelled = False
+        self._user_stopped = False
+        self._parts = []
         self._timed_out_message = ""
         process.readyReadStandardOutput.connect(lambda: self._read(process))
         process.finished.connect(lambda _code, _status: self._finished(process))
@@ -252,8 +252,16 @@ class LocalSpeech(QObject):
                 self._timer.start(45000)
             elif line == "DONE":
                 self._terminal = ("DONE", "")
+            elif line.startswith("PART "):
+                try:
+                    part = base64.b64decode(line[5:], validate=True).decode("utf-8").strip()
+                except (UnicodeError, binascii.Error):
+                    part = ""
+                if part:
+                    self._parts.append(part)
             elif line.startswith(("TEXT ", "ERROR ")):
                 self._terminal = tuple(line.split(" ", 1))
+                process.kill()
 
     def _timed_out(self):
         if self.state == "listening":
@@ -269,6 +277,8 @@ class LocalSpeech(QObject):
         self._timer.stop()
         terminal, data = self._terminal or ("ERROR", "DICTATION_UNAVAILABLE" if self.mode == "capture" else "PLAYBACK_UNAVAILABLE")
         cancelled = self._cancelled
+        user_stopped = self._user_stopped
+        parts = self._parts
         timeout_message = self._timed_out_message
         self._process = None
         self.mode = None
@@ -276,6 +286,11 @@ class LocalSpeech(QObject):
         if not cancelled:
             if timeout_message:
                 self.failed.emit(timeout_message)
+            elif user_stopped:
+                if parts:
+                    self.recognized.emit("".join(parts))
+                else:
+                    self.failed.emit(_MESSAGES["NO_SPEECH"])
             elif terminal == "TEXT":
                 try:
                     result = base64.b64decode(data, validate=True).decode("utf-8").strip()

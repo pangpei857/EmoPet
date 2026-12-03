@@ -6,9 +6,12 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, PropertyMock, patch
+import wave
+
+import numpy as np
 
 from PySide6.QtCore import QEvent, QObject, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from study_pet.audio_sensing import SighCandidate
 from study_pet.history import LOCAL_ZONE
@@ -26,8 +29,9 @@ class FakeAudioSensing(QObject):
     candidate = Signal(object)
     status_changed = Signal(str)
 
-    def __init__(self, parent):
+    def __init__(self, parent, *, personal_sigh=None):
         super().__init__(parent)
+        self.personal_sigh = personal_sigh
         self.update = Mock()
         self.shutdown = Mock()
 
@@ -86,6 +90,9 @@ class CompanionFeaturesTests(unittest.TestCase):
             self.now += 1
             self.wall += timedelta(seconds=1)
             self.c.on_tick()
+
+    def test_new_profile_defaults_to_active_support(self):
+        self.assertEqual(self.c.care_mode, 'supportive')
 
     def test_quiet_away_and_chat_leave_due_support_available_for_recheck(self):
         c = self.c
@@ -189,6 +196,46 @@ class CompanionFeaturesTests(unittest.TestCase):
 
             c.set_audio_sensing(False)
             audio.update.assert_called_with(enabled=False, studying=True, inhibited=False)
+
+    def test_microphone_and_companion_setting_share_one_switch(self):
+        c = self.c
+        c.show_companion_settings()
+        with (patch('study_pet.audio_sensing.AudioSensing', FakeAudioSensing),
+              patch('study_pet.ui.QMessageBox.question', return_value=QMessageBox.StandardButton.No)):
+            c.panel.microphone.click()
+        self.assertFalse(c.audio_enabled)
+        self.assertFalse(c.panel.microphone.isChecked())
+        self.assertFalse(c.companion_settings.audio.isChecked())
+
+        with patch('study_pet.ui.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+            c.companion_settings.audio.click()
+        self.assertTrue(c.audio_enabled)
+        self.assertTrue(c.panel.microphone.isChecked())
+        self.assertTrue(c.store.get('audio_sensing'))
+        self.assertTrue(c.store.get('audio_consent_seen'))
+
+        c.panel.microphone.click()
+        self.assertFalse(c.audio_enabled)
+        self.assertFalse(c.companion_settings.audio.isChecked())
+        self.assertFalse(c.store.get('audio_sensing'))
+
+    def test_companion_setting_imports_personal_sigh_for_audio_worker(self):
+        path = Path(self.temp.name) / 'sigh.wav'
+        seconds = np.arange(32000) / 16000
+        samples = (np.sin(2 * np.pi * 240 * seconds) * 0.12 * 32767).astype('<i2')
+        with wave.open(str(path), 'wb') as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(16000)
+            audio.writeframes(samples.tobytes())
+        self.c.show_companion_settings()
+        with (patch('study_pet.ui.QFileDialog.getOpenFileName', return_value=(str(path), '')),
+              patch('study_pet.audio_sensing.AudioSensing', FakeAudioSensing)):
+            self.c.companion_settings.personal_sigh_button.click()
+            self.c.set_audio_sensing(True)
+        self.assertEqual(len(self.c.personal_sigh.templates), 1)
+        self.assertIs(self.c.audio_sensing.personal_sigh, self.c.personal_sigh)
+        self.assertTrue((Path(self.temp.name) / 'personal_sigh.json').exists())
 
 
 if __name__ == '__main__':

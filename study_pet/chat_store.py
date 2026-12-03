@@ -19,6 +19,8 @@ class ChatStore:
             model TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,error TEXT NOT NULL DEFAULT '');
           CREATE INDEX IF NOT EXISTS turns_conversation ON turns(conversation_id,created_at);
           CREATE TABLE IF NOT EXISTS plans(turn_id TEXT PRIMARY KEY REFERENCES turns(id),data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS applied_actions(turn_id TEXT NOT NULL REFERENCES turns(id),
+            action_index INTEGER NOT NULL,PRIMARY KEY(turn_id,action_index));
         '''))
         def migrate(c):
             columns={r[1] for r in c.execute('PRAGMA table_info(turns)')}
@@ -86,6 +88,16 @@ class ChatStore:
             conn.execute('INSERT INTO plans VALUES(?,?) ON CONFLICT(turn_id) DO UPDATE SET data=excluded.data',
                 (turn_id,json.dumps(plan,ensure_ascii=False)));return True
         return self._run(apply,False)
+
+    def mark_action_applied(self,turn_id,index):
+        def apply(conn):
+            conn.execute('INSERT OR IGNORE INTO applied_actions VALUES(?,?)',(turn_id,index))
+            return True
+        return self._run(apply,False)
+
+    def applied_actions(self,turn_id):
+        return self._run(lambda c:{row[0] for row in c.execute(
+            'SELECT action_index FROM applied_actions WHERE turn_id=?',(turn_id,))},set())
 
     def latest_plan(self,conversation_id):
         def read(conn):

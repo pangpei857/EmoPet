@@ -100,9 +100,12 @@ class CompanionCenterTests(unittest.TestCase):
             companion=Companion(Store(Path(directory)),tray_enabled=False,music_autostart=False)
             try:
                 companion.timer.stop()
+                self.assertEqual([companion.panel.sections.tabText(i) for i in range(3)],
+                                 ['专注', '聊天', '回顾'])
                 companion.show_chat()
                 self.assertEqual(companion.panel.sections.currentIndex(),1)
                 self.assertIs(companion.chat_panel.parent(),companion.panel.chat_page)
+                self.assertEqual(companion.chat_panel.tabs.tabText(0),'对话')
                 companion.show_memory()
                 self.assertEqual(companion.panel.sections.currentIndex(),2)
                 self.assertGreaterEqual(companion.panel.review_tabs.indexOf(companion.memory_panel),0)

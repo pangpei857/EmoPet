@@ -312,20 +312,42 @@ class LongTermMemory:
             found = [i for i in self.items('open_question', 'open', 50) if i['topic'] == str(task).strip()][:limit]
         return found
 
+    def supersede(self, kind, old_pattern, new_content, *, topic='', source='auto_memory'):
+        """Replace any conflicting active memory matching old_pattern with new_content."""
+        if kind not in KINDS or not self.enabled:
+            return None
+        key = _normalize(old_pattern)
+        if len(key) >= 2:
+            for item in self.items(kind, 'active', 50):
+                item_norm = _normalize(item['content'])
+                if key == item_norm or key in item_norm or item_norm in key:
+                    self.forget(item['id'])
+        return self.remember(kind, new_content, topic=topic, source=source)
+
     def prompt_context(self, query='', task='', limit=4):
         if not self.enabled:
             return ''
         lines = []
-        prefs = self.items('preference', 'active', 5)
+        prefs = self.items('preference', 'active', 8)
         if prefs:
-            lines.append('学习偏好：' + '；'.join(p['content'] for p in prefs))
+            lines.append('用户偏好：' + '；'.join(p['content'] for p in prefs))
         related = []
+        seen_ids = set()
         for item in self.search(f'{task} {query}', kinds={'open_question', 'learning_point', 'note', 'episode'},
                                 status={'open', 'active'}, limit=limit):
+            seen_ids.add(item['id'])
             label = KINDS[item['kind']]
             day = item['updated_at'][:10]
             related.append(f'- [{label} · {day}] {item["content"]}')
+        if len(related) < 2:
+            for item in self.items('open_question', 'open', 2):
+                if item['id'] in seen_ids:
+                    continue
+                day = item['updated_at'][:10]
+                related.append(f'- [待解决问题 · {day}] {item["content"]}')
+                if len(related) >= 2:
+                    break
         if related:
-            lines.append('相关的过往学习记录：\n' + '\n'.join(related))
+            lines.append('相关的过往记忆：\n' + '\n'.join(related))
         text = '\n'.join(lines)
         return text[:800]

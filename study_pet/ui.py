@@ -1,9 +1,11 @@
 import random
+from threading import Thread
 import time
+import numpy as np
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QActionGroup, QColor, QFont, QPainter, QPainterPath, QPen, QShortcut, QKeySequence
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QHBoxLayout,
-    QLabel, QLineEdit, QMenu, QPushButton, QScrollArea, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QHBoxLayout,
+    QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from .camera_ui import TimeSpinBox
 from .cat_animation import pet_icon
@@ -20,8 +22,11 @@ from .care_reflection import CareContext, CareReflection
 from .care_strategy import CareTiming, MODE_LABELS, SighEvidence
 from .support_memory import SupportMemory
 from .long_term_memory import LongTermMemory
-from .schedule import ScheduleStore,display as schedule_display
+from .persona_profile import PersonaProfile
+from .memory_extractor import MemoryExtractor
+from .schedule import ScheduleStore,display as schedule_display,local_time as schedule_local_time
 from .chat_core import validate_action
+from .chat_tools import ChatToolRunner
 from .activity_sensing import DesktopActivityTracker, probe_desktop_activity
 from .state_estimator import MultimodalStateEstimator
 from .companion_state import CompanionStateMachine,ENCOURAGEMENTS
@@ -187,6 +192,9 @@ class Bubble(QWidget):
 
 class PetWindow(QWidget):
     open_panel = Signal()
+    open_chat = Signal()
+    open_quick_chat = Signal()
+    open_quick_todo = Signal()
     touched = Signal(str)
     pause_requested = Signal()
     quit_requested = Signal()
@@ -208,12 +216,24 @@ class PetWindow(QWidget):
         self.canvas=PetCanvas(self)
         self.canvas.stackUnder(self.bubble)
         self.canvas.touched.connect(self.touched)
-        self.canvas.double_clicked.connect(self.open_panel)
+        self.canvas.double_clicked.connect(self.open_chat)
+        self.canvas.setToolTip('双击打开聊天，拖动移动，滚轮缩放')
         self.canvas.dragged.connect(self.move_bounded)
         self.canvas.drag_finished.connect(self.finish_drag)
         self.canvas.scale_requested.connect(lambda step:self.set_scale(self.scale_percent+step*10))
+        self.chat_badge=QPushButton("聊天",self)
+        self.chat_badge.setAccessibleName("快速聊天")
+        self.chat_badge.setToolTip("打开迷你快聊浮窗")
+        self.chat_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chat_badge.clicked.connect(self.open_quick_chat)
+        self.todo_badge=QPushButton("待办",self)
+        self.todo_badge.setAccessibleName("待办与日程")
+        self.todo_badge.setToolTip("查看或快速记录待办")
+        self.todo_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.todo_badge.clicked.connect(self.open_quick_todo)
         self.badge=QPushButton("开始专注",self)
         self.badge.setAccessibleName("打开学习面板")
+        self.badge.setCursor(Qt.CursorShape.PointingHandCursor)
         self.badge.clicked.connect(self.open_panel)
         self.music_card=MusicCard(self);self.music_card.hide();self._music_visible=False
         self._music_state=MusicState();self._music_display=MusicVisibility()
@@ -308,20 +328,39 @@ class PetWindow(QWidget):
         if self._music_visible:height+=round(106*f)
         return width,height,bubble_height,canvas_y,badge_y,canvas_width,canvas_height
 
+    def set_todo_count(self,count):
+        self.todo_badge.setText(f'待办 {count}' if count>0 else '待办')
+
     def layout_pet(self,keep_anchor=False):
         anchor=self.foot_anchor() if keep_anchor and self._layout_ready else None
         f=self.scale_percent/100
         width,height,bubble_height,canvas_y,badge_y,canvas_width,canvas_height=self.layout_size(self.scale_percent)
         bubble_width=self.bubble.preferred_width
-        badge_width,music_width=(round(base*f) for base in (194,260))
+        music_width=round(260*f)
         self.setFixedSize(width,height)
         self.bubble.setGeometry((width-bubble_width)//2,round(3*f),bubble_width,bubble_height)
         self.canvas.setGeometry((width-canvas_width)//2,canvas_y,canvas_width,canvas_height)
-        self.badge.setGeometry((width-badge_width)//2,badge_y,badge_width,round(30*f))
+        bar_h=round(30*f);gap=max(3,round(4*f))
+        chat_w=round(58*f);todo_w=round(68*f);focus_w=round(154*f)
+        total_w=chat_w+todo_w+focus_w+2*gap
+        if total_w>width-4:
+            scale=(width-4-2*gap)/max(1,chat_w+todo_w+focus_w)
+            chat_w=max(36,round(chat_w*scale));todo_w=max(42,round(todo_w*scale))
+            focus_w=max(64,width-4-2*gap-chat_w-todo_w)
+            total_w=chat_w+todo_w+focus_w+2*gap
+        left=(width-total_w)//2
+        self.chat_badge.setGeometry(left,badge_y,chat_w,bar_h)
+        self.todo_badge.setGeometry(left+chat_w+gap,badge_y,todo_w,bar_h)
+        self.badge.setGeometry(left+chat_w+todo_w+2*gap,badge_y,focus_w,bar_h)
         self._anchor_y=badge_y+round(33*f)
         self.music_card.setGeometry((width-music_width)//2,self._anchor_y+round(7*f),music_width,round(96*f))
         self.music_card.set_scale(f)
-        self.badge.setStyleSheet(f"QPushButton{{background:#FFF8E2;color:#79591E;border:1px solid #E0C477;border-radius:{round(15*f)}px;font-size:{max(11,round(12*f))}px;padding:0;}} QPushButton:hover{{background:#FFE8A0;}}")
+        radius=round(15*f);font_px=max(11,round(12*f))
+        pill_style=f"QPushButton{{background:#FFF8E2;color:#79591E;border:1px solid #E0C477;border-radius:{radius}px;font-size:{font_px}px;padding:0;}} QPushButton:hover{{background:#FFE8A0;}}"
+        chat_style=f"QPushButton{{background:#FFE9A3;color:#5C3E10;border:1px solid #D9B352;border-radius:{radius}px;font-size:{font_px}px;font-weight:600;padding:0;}} QPushButton:hover{{background:#FFD96E;}}"
+        self.chat_badge.setStyleSheet(chat_style)
+        self.todo_badge.setStyleSheet(pill_style)
+        self.badge.setStyleSheet(pill_style)
         self._layout_ready=True
         if anchor is not None:self.move_to_anchor(anchor)
 
@@ -429,9 +468,9 @@ class FocusPanel(QWidget):
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setWidget(content)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet('QScrollArea{border:0;background:#FBF9F0;}')
-        study_layout.addWidget(self.scroll);self.sections.addTab(study_page,'学习')
+        study_layout.addWidget(self.scroll);self.sections.addTab(study_page,'专注')
         self.chat_page=QWidget();self.chat_layout=QVBoxLayout(self.chat_page)
-        self.chat_placeholder=QLabel('和猫咪聊聊学习中的问题。第一次使用请先配置 DeepSeek。')
+        self.chat_placeholder=QLabel('在这里和猫咪聊天。第一次使用请先配置 DeepSeek。')
         self.chat_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter);self.chat_layout.addWidget(self.chat_placeholder)
         self.sections.addTab(self.chat_page,'聊天')
         self.review_tabs=QTabWidget();self.sections.addTab(self.review_tabs,'回顾')
@@ -464,7 +503,7 @@ class FocusPanel(QWidget):
         entries=QHBoxLayout();entries.addWidget(self.camera_entry,1);entries.addWidget(self.history_entry,1);entries.addWidget(self.chat_entry,1)
         self.camera_entry.hide();self.history_entry.hide();self.chat_entry.hide()
         sensing=QHBoxLayout()
-        self.microphone=QPushButton('开启麦克风');self.microphone.setCheckable(True)
+        self.microphone=QPushButton('开启叹气检测');self.microphone.setCheckable(True)
         self.microphone.setToolTip('叹气检测只在本机处理麦克风声音；可随时关闭')
         self.microphone.clicked.connect(self.audio_requested)
         self.camera_setup=QPushButton('设置摄像头');self.camera_setup.clicked.connect(self.camera_requested)
@@ -573,10 +612,21 @@ class Companion:
         from .summary_service import SummaryService
         self.summary_service=SummaryService(store)
         self.long_memory=LongTermMemory(store.path.parent);self.summary_service.memory=self.long_memory
+        self.persona=PersonaProfile(store.path.parent,clock=lambda:self.history.clock())
         self.memory_panel=None
         self.schedule=ScheduleStore(store.path.parent)
         self.schedule.import_legacy_todos(self.long_memory)
+        self.tool_runner=ChatToolRunner(
+            self.schedule,self.long_memory,clock=lambda:self.history.clock(),
+            persona=self.persona,
+            on_schedule_change=self._on_schedule_changed,
+            on_focus_start=self._start_focus_from_tool,
+            on_persona_change=self._on_persona_changed,
+        )
+        self.memory_extractor=None
         self.schedule_panel=None
+        self.quick_chat=None;self.quick_todo=None
+        self._todo_count_rev=-1
         self.schedule_reminders_enabled=store.get('schedule_reminders_enabled',True) is not False
         self._last_schedule_scan=-float('inf')
         self._schedule_bubble_id=None
@@ -586,20 +636,25 @@ class Companion:
         self.care_reflection=CareReflection()
         self._suspended_focus=None;self._presence_text='摄像头未观测'
         self._presence='unobserved'
-        self.care_mode=store.get('companion_mode','balanced')
-        if self.care_mode not in MODE_LABELS:self.care_mode='balanced'
+        self.care_mode=store.get('companion_mode','supportive')
+        if self.care_mode not in MODE_LABELS:self.care_mode='supportive'
         self.coach.delivery_scale=2/3 if self.care_mode=='supportive' else 1.
         self.audio_enabled=store.get('audio_sensing') is True
         self.audio_focus_only=store.get('audio_focus_only',True) is not False
         self.sigh_sensitivity=store.get('sigh_sensitivity','balanced')
         if self.sigh_sensitivity not in {'conservative','balanced','sensitive'}:self.sigh_sensitivity='balanced'
         self.activity_enabled=store.get('activity_sensing') is True
+        self.activity_allow=store.get('activity_allow','')
+        self.activity_distraction=store.get('activity_distraction','')
         self.read_care=store.get('read_care') is True
         self.audio_status='未开启' if not self.audio_enabled else ('等待开始专注' if self.audio_focus_only else '等待本地麦克风')
         self.activity_status='未开启' if not self.activity_enabled else '等待开始专注'
         self.audio_sensing=None;self.speech=None;self.companion_settings=None
         self._audio_closing=False;self._audio_resume_at=0.
+        self._recording_personal_sigh=False
         self.sigh_evidence=SighEvidence();self._audio_round=None;self._memory_rest=None
+        from .personal_sigh import PersonalSigh
+        self.personal_sigh=PersonalSigh(store.path.parent/'personal_sigh.json')
         self.activity_sampler=probe_desktop_activity
         self.activity_tracker=DesktopActivityTracker()
         self._last_activity_poll=-float('inf');self._activity_round=None
@@ -619,7 +674,7 @@ class Companion:
         self.panel.companion_settings.clicked.connect(self.show_companion_settings)
         self.panel.audio_requested.connect(self.request_audio_sensing)
         self.panel.microphone.setChecked(self.audio_enabled)
-        self.panel.microphone.setText('关闭麦克风' if self.audio_enabled else '开启麦克风')
+        self.panel.microphone.setText('关闭叹气检测' if self.audio_enabled else '开启叹气检测')
         self.panel.snooze_care.clicked.connect(self.toggle_care_snooze)
         self.music_enabled=bool(store.get('music_enabled',True))
         self.music_controller=MusicController(self.pet)
@@ -653,6 +708,10 @@ class Companion:
         self.pet.reminder_response.connect(self.respond_to_reminder)
         self.pet.touched.connect(self.touch)
         self.pet.open_panel.connect(self.show_panel)
+        self.pet.open_chat.connect(self.open_desk_chat)
+        self.pet.open_quick_chat.connect(self.toggle_quick_chat)
+        self.pet.open_quick_todo.connect(self.toggle_quick_todo)
+        self.pet.bubble.dismissed.connect(self._on_bubble_dismissed)
         self.pet.pause_requested.connect(self.toggle)
         self.pet.quit_requested.connect(self.quit)
         self.pet.position_changed.connect(self.save_position)
@@ -699,15 +758,27 @@ class Companion:
             from .companion_settings import CompanionSettings
             self.companion_settings=CompanionSettings(self.memory,mode=self.care_mode,
                 audio=self.audio_enabled,activity=self.activity_enabled,reading=self.read_care,
+                activity_allow=self.activity_allow,activity_distraction=self.activity_distraction,
                 learning_mode=self.learning_mode,audio_focus_only=self.audio_focus_only,
                 sigh_sensitivity=self.sigh_sensitivity,parent=self.panel)
             self.companion_settings.mode_changed.connect(self.set_care_mode)
-            self.companion_settings.audio_changed.connect(self.set_audio_sensing)
+            self.companion_settings.audio_changed.connect(self.request_audio_sensing)
             self.companion_settings.audio_focus_only_changed.connect(self.set_audio_focus_only)
             self.companion_settings.sigh_sensitivity_changed.connect(self.set_sigh_sensitivity)
+            self.companion_settings.personal_sigh_requested.connect(self.import_personal_sigh)
+            self.companion_settings.personal_sigh_record_requested.connect(self.record_personal_sigh)
+            self.companion_settings.personal_sigh_clear_requested.connect(self.clear_personal_sigh)
+            self.companion_settings.personal_sigh_recorded.connect(self.finish_personal_sigh_recording)
             self.companion_settings.activity_changed.connect(self.set_activity_sensing)
+            self.companion_settings.activity_rules_changed.connect(self.set_activity_rules)
             self.companion_settings.reading_changed.connect(self.set_read_care)
+        self.companion_settings.audio.blockSignals(True)
+        self.companion_settings.audio.setChecked(self.audio_enabled)
+        self.companion_settings.audio.blockSignals(False)
         self.companion_settings.audio_status.setText(self.audio_status)
+        self.companion_settings.personal_sigh_status.setText(
+            f'已保存 {len(self.personal_sigh.templates)} 段个人叹气特征' if self.personal_sigh.templates
+            else '尚未导入个人叹气样本')
         self.companion_settings.activity_status.setText(self.activity_status)
         self.companion_settings.refresh_memory()
         self.companion_settings.show();self.companion_settings.raise_()
@@ -728,8 +799,12 @@ class Companion:
         self.audio_enabled=enabled;self.store.save(audio_sensing=enabled)
         self.panel.microphone.blockSignals(True)
         self.panel.microphone.setChecked(enabled)
-        self.panel.microphone.setText('关闭麦克风' if enabled else '开启麦克风')
+        self.panel.microphone.setText('关闭叹气检测' if enabled else '开启叹气检测')
         self.panel.microphone.blockSignals(False)
+        if self.companion_settings is not None:
+            self.companion_settings.audio.blockSignals(True)
+            self.companion_settings.audio.setChecked(enabled)
+            self.companion_settings.audio.blockSignals(False)
         self.sigh_evidence.reset();self.update_audio()
         self.refresh()
 
@@ -739,7 +814,12 @@ class Companion:
                 '叹气检测使用本机麦克风，只在内存中分析声音，不保存录音。你可以随时关闭。现在开启吗？',
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
             if answer!=QMessageBox.StandardButton.Yes:
-                self.panel.microphone.setChecked(False);return
+                self.panel.microphone.setChecked(False)
+                if self.companion_settings is not None:
+                    self.companion_settings.audio.blockSignals(True)
+                    self.companion_settings.audio.setChecked(False)
+                    self.companion_settings.audio.blockSignals(False)
+                return
             self.store.save(audio_consent_seen=True)
         self.set_audio_sensing(enabled)
 
@@ -753,11 +833,81 @@ class Companion:
         if self.audio_sensing is not None and hasattr(self.audio_sensing,'set_sensitivity'):
             self.audio_sensing.set_sensitivity(value)
 
+    def import_personal_sigh(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self.companion_settings, '导入叹气样本', '', 'WAV 音频 (*.wav)')
+        if not path:
+            return
+        try:
+            self.personal_sigh.add_wav(path)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self.companion_settings, '无法导入叹气样本', str(error))
+            return
+        self.companion_settings.personal_sigh_status.setText(
+            f'已保存 {len(self.personal_sigh.templates)} 段个人叹气特征')
+
+    def clear_personal_sigh(self):
+        self.personal_sigh.clear()
+        self.companion_settings.personal_sigh_status.setText('尚未导入个人叹气样本')
+
+    def record_personal_sigh(self):
+        if self._recording_personal_sigh:
+            return
+        self._recording_personal_sigh=True
+        self.companion_settings.personal_sigh_record_button.setEnabled(False)
+        self.companion_settings.personal_sigh_button.setEnabled(False)
+        self.companion_settings.personal_sigh_clear_button.setEnabled(False)
+        self.companion_settings.personal_sigh_status.setText('正在录制，请自然叹气一次…')
+        self.update_audio()
+
+        def capture():
+            try:
+                time.sleep(0.3)
+                import sounddevice
+                from .audio_sensing import _input_format
+                from .personal_sigh import SAMPLE_RATE
+                rate, channels = _input_format(sounddevice)
+                audio = sounddevice.rec(rate * 4, samplerate=rate,
+                                        channels=channels, dtype='float32')
+                sounddevice.wait()
+                mono = audio.mean(axis=1)
+                samples = mono if rate == SAMPLE_RATE else np.interp(
+                    np.arange(SAMPLE_RATE * 4) * rate / SAMPLE_RATE,
+                    np.arange(len(mono)), mono).astype(np.float32)
+                self.companion_settings.personal_sigh_recorded.emit(samples, '')
+            except (OSError, RuntimeError, ValueError) as error:
+                self.companion_settings.personal_sigh_recorded.emit(None, str(error))
+
+        Thread(target=capture, name='momo-personal-sigh-recording', daemon=True).start()
+
+    def finish_personal_sigh_recording(self, samples, error):
+        self._recording_personal_sigh=False
+        self.companion_settings.personal_sigh_record_button.setEnabled(True)
+        self.companion_settings.personal_sigh_button.setEnabled(True)
+        self.companion_settings.personal_sigh_clear_button.setEnabled(True)
+        if not error:
+            try:
+                self.personal_sigh.add_samples(samples)
+            except (OSError, ValueError) as failure:
+                error=str(failure)
+        self.companion_settings.personal_sigh_status.setText(
+            error or f'已保存 {len(self.personal_sigh.templates)} 段个人叹气特征')
+        self.update_audio()
+
     def set_activity_sensing(self,enabled):
         self.activity_enabled=bool(enabled);self.store.save(activity_sensing=self.activity_enabled)
         self.activity_tracker.reset();self._last_activity_poll=-float('inf')
         if not self.activity_enabled:self.ambient_cue=None
         self.update_activity();self.refresh()
+
+    def set_activity_rules(self,allow,distraction):
+        self.activity_allow=str(allow)[:500]
+        self.activity_distraction=str(distraction)[:500]
+        self.store.save(activity_allow=self.activity_allow,
+                        activity_distraction=self.activity_distraction)
+        self.activity_tracker.reset()
+        self._last_activity_poll=-float('inf')
+        self.update_activity()
 
     def set_activity_status(self,status):
         self.activity_status=status
@@ -777,9 +927,15 @@ class Companion:
         now=s.clock()
         if now-self._last_activity_poll>=1.0 or self._last_activity_poll>now:
             self._last_activity_poll=now
-            sample=self.activity_sampler(now)
+            rules=lambda value: tuple(part.strip() for part in value.replace('，',',').split(',') if len(part.strip())>=2)
+            if self.activity_sampler is probe_desktop_activity:
+                sample=self.activity_sampler(now,goal=s.task,
+                    allow_rules=rules(self.activity_allow),
+                    distraction_rules=rules(self.activity_distraction))
+            else:
+                sample=self.activity_sampler(now)
             summary=self.activity_tracker.update(sample)
-            cat_label={'study':'学习窗口','entertainment':'休闲/社交窗口','companion':'本助手','neutral':'一般窗口'}.get(summary.category,'未识别窗口')
+            cat_label={'study':'学习相关','entertainment':'明确分心','companion':'本助手','neutral':'无法判断','unknown':'无法读取'}.get(summary.category,'无法判断')
             self.set_activity_status(f'本地桌面感知中 · 前台：{cat_label} · 空闲 {summary.idle_seconds:.0f}s')
 
     def receive_visual_cues(self,cues):
@@ -855,13 +1011,14 @@ class Companion:
         if self.audio_sensing is None:
             if not self.audio_enabled:return
             from .audio_sensing import AudioSensing
-            self.audio_sensing=AudioSensing(self.pet)
+            self.audio_sensing=AudioSensing(self.pet,personal_sigh=self.personal_sigh)
             if hasattr(self.audio_sensing,'set_sensitivity'):
                 self.audio_sensing.set_sensitivity(self.sigh_sensitivity)
             self.audio_sensing.candidate.connect(self.receive_sigh)
             self.audio_sensing.status_changed.connect(self.set_audio_status)
         self.audio_sensing.update(enabled=self.audio_enabled,studying=studying,
-            inhibited=bool(self.speech and self.speech.busy) or time.monotonic()<self._audio_resume_at)
+            inhibited=(self._recording_personal_sigh or bool(self.speech and self.speech.busy)
+                       or time.monotonic()<self._audio_resume_at))
 
     def shutdown_audio(self):
         self._audio_closing=True
@@ -877,8 +1034,10 @@ class Companion:
             and self.vision_controller.state in {'starting','previewing','running'}
             and not getattr(self.camera_panel,'_video_mode',False))
         presence=self._presence if camera_live else 'unobserved'
-        chatting=(self.chat_panel is not None and self.chat_panel.isVisible()
+        chatting=((self.chat_panel is not None and self.chat_panel.isVisible()
             and (self.chat_panel.isActiveWindow() or self.chat_panel.client.busy))
+            or (self.quick_chat is not None and self.quick_chat.isVisible()
+            and (self.quick_chat.isActiveWindow() or (self.chat_panel is not None and self.chat_panel.client.busy))))
         return CareTiming(self.care_mode,presence,chatting or bool(self.speech and self.speech.busy))
 
     def receive_sigh(self,candidate):
@@ -886,13 +1045,18 @@ class Companion:
         focus=s.kind=='focus' and s.status==Status.RUNNING and s.remaining>0
         camera_live=(self.vision_controller is not None and self.vision_controller.state=='running'
                      and self.camera_panel is not None and not getattr(self.camera_panel,'_video_mode',False))
+        if camera_live and self._presence!='present':
+            self.set_audio_status('已检测到声音候选 · 摄像头未确认在位，暂缓提醒')
+            return
+        if timing.occupied:
+            self.set_audio_status('已检测到声音候选 · 正在聊天或播报，暂缓提醒')
+            return
         if (not self.audio_enabled or self._audio_closing or time.monotonic()<self._audio_resume_at
                 or (not focus and self.audio_focus_only)
                 or (not focus and s.status not in {Status.IDLE,Status.COMPLETED})
                 or self.reminder_gate.sigh_paused or self.reminder_gate.snoozed
                 or not timing.available or not self.panel.care_enabled.isChecked()
                 or not candidate.acoustic_ok):return
-        if camera_live and self._presence!='present':return
         visual='neutral'
         if camera_live:
             visual=self.camera_panel.visual_cues.sigh_visual_check(candidate.timestamp)
@@ -966,50 +1130,55 @@ class Companion:
 
     def create_menu(self):
         menu=QMenu(self.pet)
-        menu.addAction("打开陪伴中心",self.show_panel)
-        menu.addAction('安静一会儿',self.toggle_care_snooze)
-        advanced=menu.addMenu('更多设置与记录')
-        advanced.addAction('视觉陪伴 · 摄像头',self.show_camera)
-        advanced.addAction('陪伴设置',self.show_companion_settings)
-        advanced.addAction('学习记录',self.show_history)
-        advanced.addAction('长期记忆',self.show_memory)
-        advanced.addAction('待办与日程',self.show_schedule)
-        music=menu.addMenu('QQ 音乐联动')
-        self.music_action=music.addAction('自动显示音乐条');self.music_action.setCheckable(True)
-        self.music_action.setChecked(self.music_enabled);self.music_action.triggered.connect(self.toggle_music)
-        self.music_status=music.addAction('等待 QQ 音乐播放');self.music_status.setEnabled(False)
-        music.addAction('重新检测 QQ 音乐',self.retry_music)
-        samples=menu.addMenu('发送示例提醒')
-        samples.addAction('示例：手机提醒',lambda:self.send_sample('phone'))
-        samples.addAction('示例：眉部关怀',lambda:self.send_sample('care'))
-        samples.addAction('示例：困惑关怀',lambda:self.send_sample('confused'))
-        samples.addAction('示例：分心提醒',lambda:self.send_sample('distracted'))
-        self.visibility_action=menu.addAction("隐藏桌宠",self.toggle_pet)
-        self.recover_action=menu.addAction('找回桌宠 · 回到右下角',self.recover_pet)
-        self.lock_action=menu.addAction('锁定位置');self.lock_action.setCheckable(True)
-        self.lock_action.triggered.connect(self.toggle_locked)
-        self.bubbles_action=menu.addAction('显示气泡提示');self.bubbles_action.setCheckable(True)
-        self.bubbles_action.triggered.connect(self.toggle_bubbles)
-        self.pause_action=menu.addAction("暂停学习",self.toggle)
+        menu.addAction('快速聊天',self.show_quick_chat)
+        menu.addAction('待办与日程',self.show_quick_todo)
+        menu.addAction('陪伴中心（专注与回顾）',self.show_panel)
+        menu.addAction('视觉陪伴 · 摄像头',self.show_camera)
+        self.snooze_action=menu.addAction('安静一会儿',self.toggle_care_snooze)
         menu.addSeparator()
         motions=menu.addMenu("互动动作")
         for key, label in ACTION_LABELS.items():
             motions.addAction(label,lambda checked=False,k=key:self.perform_action(k))
-        self.size_menu=menu.addMenu("桌宠大小")
+        more=menu.addMenu('桌宠与高级设置')
+        self.pause_action=more.addAction("暂停学习",self.toggle)
+        self.visibility_action=more.addAction("隐藏桌宠",self.toggle_pet)
+        self.top_action=more.addAction("始终置顶");self.top_action.setCheckable(True)
+        self.top_action.triggered.connect(self.toggle_topmost)
+        self.lock_action=more.addAction('锁定位置');self.lock_action.setCheckable(True)
+        self.lock_action.triggered.connect(self.toggle_locked)
+        self.bubbles_action=more.addAction('显示气泡提示');self.bubbles_action.setCheckable(True)
+        self.bubbles_action.triggered.connect(self.toggle_bubbles)
+        self.size_menu=more.addMenu("桌宠大小")
         self.scale_group=QActionGroup(menu);self.scale_actions={}
         for percent in (70,85,100,125,150,160):
             action=self.size_menu.addAction(f"{percent}%");action.setCheckable(True)
             action.triggered.connect(lambda checked=False,s=percent:self.pet.set_scale(s))
             self.scale_group.addAction(action);self.scale_actions[percent]=action
-        menu.addAction("恢复默认大小",lambda:self.pet.set_scale(100))
-        self.top_action=menu.addAction("始终置顶");self.top_action.setCheckable(True)
-        self.top_action.triggered.connect(self.toggle_topmost)
+        self.size_menu.addSeparator()
+        self.size_menu.addAction("恢复默认大小",lambda:self.pet.set_scale(100))
+        self.recover_action=more.addAction('找回桌宠 · 回到右下角',self.recover_pet)
+        more.addSeparator()
+        music=more.addMenu('QQ 音乐联动')
+        self.music_action=music.addAction('自动显示音乐条');self.music_action.setCheckable(True)
+        self.music_action.setChecked(self.music_enabled);self.music_action.triggered.connect(self.toggle_music)
+        self.music_status=music.addAction('等待 QQ 音乐播放');self.music_status.setEnabled(False)
+        music.addAction('重新检测 QQ 音乐',self.retry_music)
+        more.addAction('陪伴设置（叹气 / 窗口感知）',self.show_companion_settings)
+        more.addAction('完整聊天面板',self.open_desk_chat)
+        more.addAction('学习记录',self.show_history)
+        more.addAction('长期记忆与说话风格',self.show_memory)
+        samples=more.addMenu('发送示例提醒')
+        samples.addAction('示例：手机提醒',lambda:self.send_sample('phone'))
+        samples.addAction('示例：眉部关怀',lambda:self.send_sample('care'))
+        samples.addAction('示例：困惑关怀',lambda:self.send_sample('confused'))
+        samples.addAction('示例：分心提醒',lambda:self.send_sample('distracted'))
         menu.addSeparator();menu.addAction("退出桌宠",self.quit)
         menu.aboutToShow.connect(self.sync_menu)
         return menu
 
     def sync_menu(self):
         self.music_action.setChecked(self.music_enabled)
+        self.snooze_action.setText('恢复主动关怀' if self.reminder_gate.snoozed else '安静一会儿')
         self.visibility_action.setText("隐藏桌宠" if self.pet.isVisible() else "显示桌宠")
         self.pause_action.setText("继续学习" if self.session.status==Status.PAUSED else "暂停学习")
         self.pause_action.setEnabled(self.session.status in {Status.RUNNING,Status.PAUSED})
@@ -1039,6 +1208,8 @@ class Companion:
 
     def toggle_topmost(self,enabled):
         self.pet.set_topmost(enabled);self.store.save(topmost=enabled)
+        if self.quick_chat is not None:self.quick_chat.sync_topmost(enabled)
+        if self.quick_todo is not None:self.quick_todo.sync_topmost(enabled)
 
     def toggle_locked(self,locked):
         self.pet.set_locked(locked);self.store.save(locked=locked)
@@ -1062,15 +1233,10 @@ class Companion:
         self.perform_action(key)
 
     def perform_action(self,key):
-        messages={
-            "idle":"我在这里，\n安安静静地陪着你。", "care":"辛苦啦，先放松一下。\n要不要喝口水？",
-            "remind":"喵，该看看学习目标啦。\n我们一起完成这一小步。", "encourage":"喵！一起加油。",
-            "pet":"呼噜……好舒服。", "poke":"喵？肚子痒痒的！",
-            "tail":"尾巴收到啦。", "rest":"陪你闭眼歇一会儿。\n准备好了再出发。",
-        }
+        text=self.persona.pet_line(key)
         self.show_pet()
-        if key in messages:
-            self.feedback(messages[key],key)
+        if text:
+            self.feedback(text,key)
         else:
             self.pet._mood_timer.stop()
             self.pet.dismiss_bubble()
@@ -1100,8 +1266,16 @@ class Companion:
     def refresh_review(self):
         stats=self.store.today()
         self.panel.review_summary.setText(f"今天已专注 {stats['seconds']//60} 分钟 · 完成 {stats['completed']} 轮")
-        open_items=[*self.long_memory.items('open_question','open',3),*self.schedule.items(status='open',kind='todo',limit=3)]
-        lines=[('待解决：' if item['kind']=='open_question' else '待办：')+item['content'][:90] for item in open_items[:4]]
+        open_schedules=self.schedule.items(status='open',limit=3)
+        open_questions=self.long_memory.items('open_question','open',3)
+        lines=[]
+        for item in open_schedules:
+            when=schedule_display(item['start_at'] or item['due_at']) if (item['start_at'] or item['due_at']) else ''
+            prefix='日程：' if item['kind']=='event' else '待办：'
+            lines.append(prefix+(when+' ' if when else '')+item['title'][:90])
+        for item in open_questions:
+            if len(lines)>=4:break
+            lines.append('待解决：'+item['content'][:90])
         self.panel.review_items.setText('\n'.join(lines) if lines else '暂无未解决问题或待办。')
 
     def show_camera(self):
@@ -1143,10 +1317,22 @@ class Companion:
     def show_memory(self):
         if self.memory_panel is None:
             from .memory_ui import MemoryPanel
-            self.memory_panel=MemoryPanel(self.long_memory);self.memory_panel.setWindowIcon(pet_icon())
+            self.memory_panel=MemoryPanel(self.long_memory,self.persona);self.memory_panel.setWindowIcon(pet_icon())
+            self.memory_panel.persona_changed.connect(self._on_persona_changed)
         self.memory_panel.refresh_data()
         self.panel.open_review(self.memory_panel,'长期记忆')
         self.show_center_section(2)
+
+    def _on_persona_changed(self):
+        if self.memory_panel is not None and self.memory_panel.isVisible():
+            self.memory_panel.refresh_data()
+
+    def _on_auto_memory_learned(self,summary,receipt):
+        if self.memory_panel is not None and self.memory_panel.isVisible():
+            self.memory_panel.refresh_data()
+        if self.chat_panel is not None:
+            turn_id=(receipt.get('payload') or {}).get('turn_id')
+            self.chat_panel.attach_receipt(turn_id,receipt,summary)
 
     def show_schedule(self):
         if self.schedule_panel is None:
@@ -1154,9 +1340,40 @@ class Companion:
             self.schedule_panel=SchedulePanel(self.schedule,self.schedule_reminders_enabled)
             self.schedule_panel.focus_requested.connect(self.apply_chat_task)
             self.schedule_panel.reminders_changed.connect(self.set_schedule_reminders_enabled)
+            self.schedule_panel.schedule_changed.connect(self._on_schedule_changed)
         self.schedule_panel.refresh_data()
         self.panel.open_review(self.schedule_panel,'待办与日程')
         self.show_center_section(2)
+
+    def _sync_todo_memory(self,action,title):
+        key=''.join(str(title or '').split()).lower()
+        if not key:return
+        for item in self.long_memory.items('todo'):
+            if ''.join(item['content'].split()).lower()!=key:continue
+            if action=='complete':self.long_memory.set_status(item['id'],'done')
+            elif action=='reopen':self.long_memory.set_status(item['id'],'open')
+            elif action=='delete':self.long_memory.forget(item['id'])
+
+    def _on_schedule_changed(self,action,title):
+        if action in {'complete','reopen','delete'}:
+            self._sync_todo_memory(action,title)
+        self._refresh_schedule_views()
+
+    def _refresh_schedule_views(self):
+        if self.schedule_panel is not None:self.schedule_panel.refresh_data()
+        if self.quick_todo is not None:self.quick_todo.refresh_data()
+        if self.memory_panel is not None and self.memory_panel.isVisible():self.memory_panel.refresh_data()
+        self._update_todo_badge(force=True)
+
+    def _update_todo_badge(self,force=False):
+        if not force and self.schedule.revision==self._todo_count_rev:return
+        self._todo_count_rev=self.schedule.revision
+        self.pet.set_todo_count(self.schedule.open_count())
+
+    def _on_bubble_dismissed(self):
+        if self._schedule_bubble_id is not None:
+            self._schedule_bubble_id=None
+            self._last_schedule_scan=-float('inf')
 
     def set_schedule_reminders_enabled(self,enabled):
         self.schedule_reminders_enabled=bool(enabled)
@@ -1164,13 +1381,14 @@ class Companion:
 
     def startup_message(self):
         today=local_day(self.history.clock())
+        prefix=(self.persona.user_name+'，') if self.persona.user_name else ''
         rows=(self.schedule.items(status='open',start_day=today,end_day=today)
               if self.store.get('schedule_opening_day')!=today else [])
         if rows:
             self.store.save(schedule_opening_day=today)
             nearest=rows[0]
-            return f'今天有 {len(rows)} 项安排，最近一项是 {schedule_display(nearest["start_at"] or nearest["due_at"])} {nearest["title"]}。\n双击打开面板查看全部安排。'
-        return '摸摸头或戳戳肚子，\n双击打开面板，右键还有更多。'
+            return f'{prefix}今天有 {len(rows)} 项安排，最近一项是 {schedule_display(nearest["start_at"] or nearest["due_at"])} {nearest["title"]}。'
+        return f'{prefix}点脚下“聊天”随手聊，或点“待办”记提醒。'
 
     def chat_context(self):
         s=self.session;active=s.status in {Status.RUNNING,Status.PAUSED}
@@ -1181,20 +1399,94 @@ class Companion:
             'planned_minutes':s.duration//60 if active else self.panel.duration.value(),
             'remaining_seconds':s.display_seconds if active else 0}
 
-    def show_chat(self):
+    def ensure_chat_panel(self):
         if self.chat_panel is None:
             from .chat_ui import ChatPanel
             self.chat_panel=ChatPanel(self.store,self.chat_context,
                 lambda:self.session.status not in {Status.RUNNING,Status.PAUSED},
                 speech=self.speech_service(),memory_context=lambda:self.memory.prompt_context(self.learning_mode()),
-                long_memory_context=lambda q,t:self.long_memory.prompt_context(q,t))
+                long_memory_context=lambda q,t:self.long_memory.prompt_context(q,t),
+                schedule_context=lambda:self.schedule.prompt_context(self.history.clock()),
+                persona_context=lambda:self.persona.prompt_block() if self.long_memory.enabled else '',
+                auto_schedule=self.execute_auto_schedule,local_command=self.execute_desk_command,
+                tool_executor=self.tool_runner.execute,undo_executor=self.undo_chat_receipt,
+                clock=lambda:self.history.clock())
             self.chat_panel.setWindowIcon(pet_icon())
             self.chat_panel.reply_for_pet.connect(lambda text:self.feedback(text,'care'))
             self.chat_panel.task_selected.connect(self.apply_chat_task)
             self.chat_panel.action_requested.connect(self.on_chat_action)
             self.chat_panel.sent.connect(self.note_chat_sent)
+            if self.memory_extractor is None:
+                self.memory_extractor=MemoryExtractor(self.store,self.persona,self.long_memory,parent=self.pet)
+                self.memory_extractor.learned.connect(self._on_auto_memory_learned)
+            self.chat_panel.turn_completed.connect(self.memory_extractor.observe_turn)
+            self.chat_panel.conversation_reset.connect(self.memory_extractor.flush_if_pending)
+        return self.chat_panel
+
+    def open_desk_chat(self):
+        if self.quick_chat is not None:self.quick_chat.hide()
+        self.show_chat()
+        self.chat_panel.tabs.setCurrentIndex(0)
+        self.chat_panel.composer.setFocus()
+
+    def show_chat(self):
+        self.ensure_chat_panel()
         self.panel.open_chat(self.chat_panel)
         self.show_center_section(1)
+
+    def show_chat_config(self):
+        self.show_chat()
+        self.chat_panel.tabs.setCurrentIndex(2)
+        self.chat_panel.key_edit.setFocus()
+
+    def show_quick_chat(self):
+        panel=self.ensure_chat_panel()
+        if self.quick_chat is None:
+            from .quick_popups import QuickChatPopup
+            self.quick_chat=QuickChatPopup(panel)
+            self.quick_chat.open_full_requested.connect(self.open_desk_chat)
+            self.quick_chat.open_config_requested.connect(self.show_chat_config)
+        if self.quick_todo is not None:self.quick_todo.hide()
+        topmost=bool(self.pet.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        self.quick_chat.sync_topmost(topmost)
+        self.quick_chat.sync_from_panel()
+        self.quick_chat.position_near(self.pet)
+        self.quick_chat.show();self.quick_chat.raise_();self.quick_chat.activateWindow()
+        self.quick_chat.composer.setFocus()
+
+    def toggle_quick_chat(self):
+        if self.quick_chat is not None and self.quick_chat.isVisible():
+            self.quick_chat.hide()
+        else:
+            self.show_quick_chat()
+
+    def show_quick_todo(self):
+        if self.quick_todo is None:
+            from .quick_popups import QuickTodoPopup
+            self.quick_todo=QuickTodoPopup(self.schedule,clock=lambda:self.history.clock())
+            self.quick_todo.open_full_requested.connect(self.show_schedule)
+            self.quick_todo.focus_requested.connect(self._focus_from_quick_todo)
+            self.quick_todo.item_changed.connect(self._on_schedule_changed)
+        if self.quick_chat is not None:self.quick_chat.hide()
+        topmost=bool(self.pet.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        self.quick_todo.sync_topmost(topmost)
+        self.quick_todo.refresh_data()
+        self.quick_todo.position_near(self.pet)
+        self.quick_todo.show();self.quick_todo.raise_();self.quick_todo.activateWindow()
+        self.quick_todo.input.setFocus()
+
+    def toggle_quick_todo(self):
+        if self.quick_todo is not None and self.quick_todo.isVisible():
+            self.quick_todo.hide()
+        else:
+            self.show_quick_todo()
+
+    def _focus_from_quick_todo(self,title,minutes):
+        if self.quick_todo is not None:self.quick_todo.hide()
+        if not self.apply_chat_task(title,minutes):
+            self.feedback('请先完成或结束当前一轮，再切换到这项任务。','care')
+            return
+        self.begin()
 
     def note_chat_sent(self):
         self._last_chat_sent_at=self.session.clock()
@@ -1206,6 +1498,32 @@ class Companion:
         if self.chat_panel:self.chat_panel.status.setText(result)
         self.feedback(result,'care')
 
+    def _start_focus_from_tool(self,title,minutes):
+        if not self.apply_chat_task(title,minutes):
+            return False,'请先完成或结束当前一轮，再开始新任务。'
+        self.begin()
+        return True,'已开始专注：'+title
+
+    def undo_chat_receipt(self,receipt):
+        ok,message=self.tool_runner.undo(receipt)
+        if ok:
+            self.feedback(message,'care')
+        return ok,message
+
+    def execute_auto_schedule(self,action):
+        validated=validate_action(action)
+        if not validated:return {'ok':False,'message':'动作无效，请重新选择。','receipt':None}
+        return self.tool_runner.execute_action(validated)
+
+    def execute_desk_command(self,action):
+        if action['type']=='remember':
+            if not self.long_memory.enabled:
+                return '长期记忆已关闭。要保存这条偏好，可在“回顾 → 长期记忆”开启后再告诉我。'
+            return self.tool_runner._remember_preference({'kind':'preference','content':action['content']},force=False)
+        validated=validate_action(action)
+        if not validated:return '动作无效，请重新选择。'
+        return self.tool_runner.execute_action(validated)
+
     def execute_chat_action(self,action):
         action=validate_action(action)
         if not action:return '动作无效，请重新选择。'
@@ -1214,18 +1532,22 @@ class Companion:
             saved=self.long_memory.remember('todo',action['title'],source='chat_action',force=True)
             scheduled=self.schedule.add('todo',action['title'],due_at=action.get('due_at'),
                 remind_before_minutes=action.get('remind_minutes'),source='chat_action')
-            if self.schedule_panel:self.schedule_panel.refresh_data()
+            self._refresh_schedule_views()
             return '已加入学习待办：'+action['title']+(('（截止 '+action['due_at']+'）') if action.get('due_at') else '') if scheduled else '待办保存失败。'
         if kind=='add_event':
+            if schedule_local_time(action['start_at'])<=self.history.clock():
+                return '日程时间已过，请设置新的时间。'
             saved=self.schedule.add('event',action['title'],start_at=action['start_at'],end_at=action.get('end_at'),
                 remind_before_minutes=action.get('remind_minutes'),repeat_rule=action.get('repeat','none'),source='chat_action')
-            if self.schedule_panel:self.schedule_panel.refresh_data()
-            return '已加入日程：'+action['start_at'][5:]+' '+action['title']+f'（提前{action.get("remind_minutes",15)}分钟提醒）' if saved else '日程保存失败。'
+            self._refresh_schedule_views()
+            lead=action.get('remind_minutes',15)
+            timing=f'提前 {lead} 分钟提醒' if lead else '到点提醒'
+            return f'已加入日程：{action["start_at"]} {action["title"]}（{timing}）' if saved else '日程保存失败。'
         if kind=='complete_task':
             matches=self.schedule.find_open_by_title(action['title'])
             if len(matches)!=1:return '找到多项或未找到匹配安排，请在“待办与日程”中手动选择。'
             item=matches[0];next_id=self.schedule.complete(item['id'])
-            if self.schedule_panel:self.schedule_panel.refresh_data()
+            if next_id:self._on_schedule_changed('complete',item['title'])
             return '已标记完成：'+item['title']+('；已生成下一次安排。' if next_id and next_id!=item['id'] else '') if next_id else '操作失败。'
         if kind=='query_schedule':return self.schedule.format_schedule_summary(action['range'],self.history.clock())
         if kind=='remember':
@@ -1258,6 +1580,9 @@ class Companion:
         self.show_panel();return True
 
     def shutdown_chat(self):
+        if self.memory_extractor is not None:self.memory_extractor.shutdown()
+        if self.quick_chat is not None:self.quick_chat.hide()
+        if self.quick_todo is not None:self.quick_todo.hide()
         if self.chat_panel is not None:self.chat_panel.shutdown();self.chat_panel.hide()
 
     def checkpoint_round(self,force=False,status=None):
@@ -1521,7 +1846,9 @@ class Companion:
         now_clock=self.session.clock()
         if now_clock-self._last_schedule_scan<10:return
         self._last_schedule_scan=now_clock
-        if not self.schedule_reminders_enabled or self.reminder_gate.snoozed:return
+        if not self.schedule_reminders_enabled:return
+        if self._schedule_bubble_id is not None and self.pet.bubble.isVisible() and self.pet.bubble.reminder_kind=='schedule_due':
+            return
         due=self.schedule.due_reminders(now=self.history.clock())
         if not due:return
         item=due[0];now=self.history.clock()
@@ -1534,22 +1861,28 @@ class Companion:
         self.pet.say(message,'remind',20000,reminder=(item['id'],'schedule_due'))
         if self.tray:self.tray.showMessage('猫咪 · '+label,message,QSystemTrayIcon.MessageIcon.Information,8000)
         if self.read_care:self.speech_service().speak(message)
-        if self.schedule_panel:self.schedule_panel.refresh_data()
+        self._refresh_schedule_views()
 
     def respond_to_schedule(self,item_id,response):
         if item_id!=self._schedule_bubble_id:return False
         item=self.schedule.item(item_id)
         if not item:return False
-        if response=='schedule_done':self.schedule.complete(item_id);message='已标记完成：'+item['title']
+        if response=='schedule_done':
+            next_id=self.schedule.complete(item_id)
+            self._sync_todo_memory('complete',item['title'])
+            message='已标记完成：'+item['title']+('（已生成下一次安排）' if next_id and next_id!=item_id else '')
         elif response=='schedule_snooze':
             self.schedule.snooze(item_id,10,self.history.clock());message='好，10 分钟后再提醒。'
         elif response=='schedule_focus':
             if not self.apply_chat_task(item['title'],25):return False
             self.begin();message='已开始专注：'+item['title']
-        elif response=='schedule_ack':message='好，我记住了。'
+        elif response=='schedule_ack':
+            next_id=self.schedule.acknowledge(item_id)
+            message='好，我记住了。'+('（已生成下一次重复提醒）' if next_id and next_id!=item_id else '')
         else:return False
         self._schedule_bubble_id=None;self.pet.dismiss_bubble()
-        if self.schedule_panel:self.schedule_panel.refresh_data()
+        self._last_schedule_scan=-float('inf')
+        self._refresh_schedule_views()
         self.feedback(message,'care')
         return True
 
@@ -1619,6 +1952,7 @@ class Companion:
         p.care_status.setText(f'{MODE_LABELS[self.care_mode]} · {self._presence_text}\n距上次完整休息已累计学习 {int(self.coach.streak_seconds)//60} 分钟 · {mood.label} · 精力 {mood.energy:.0%}')
         p.sensor_status.setText(('麦克风：'+self.audio_status if self.audio_enabled else '麦克风未开启')
                                 +' · 摄像头：'+self._presence_text)
+        self._update_todo_badge()
 
     def quit(self):
         self.update_coach(notify=False)

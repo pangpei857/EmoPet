@@ -152,7 +152,8 @@ def _input_format(sounddevice):
     raise RuntimeError('Unsupported microphone input format')
 
 
-def _listen(stop, report, *, sensitivity='balanced', playback_probe=None):
+def _listen(stop, report, *, sensitivity='balanced', playback_probe=None,
+            personal_sigh=None):
     """Run on a worker; the PortAudio callback only moves bounded PCM chunks."""
     try:
         import sounddevice
@@ -187,6 +188,7 @@ def _listen(stop, report, *, sensitivity='balanced', playback_probe=None):
         samples = np.empty(0, dtype=np.float32)
         gate = SighGate()
         noise_floor=0.003;last_probe=-math.inf;last_playback=-math.inf;playback_state=None
+        personal_samples=np.empty(0,dtype=np.float32);last_personal=-math.inf
         meter.start()
         try:
             with sounddevice.RawInputStream(samplerate=rate, channels=channels, dtype='float32',
@@ -197,6 +199,7 @@ def _listen(stop, report, *, sensitivity='balanced', playback_probe=None):
                     if interrupted.is_set():
                         interrupted.clear()
                         samples = np.empty(0, dtype=np.float32)
+                        personal_samples = np.empty(0, dtype=np.float32)
                         gate.interrupt()
                         # Drop contaminated continuity and let fresh chunks start a new window.
                         for _ in range(chunks.maxsize):
@@ -217,6 +220,12 @@ def _listen(stop, report, *, sensitivity='balanced', playback_probe=None):
                     block = np.frombuffer(data, dtype=np.float32).reshape(-1, channels)
                     mono = block[:, 0] if channels == 1 else block.mean(axis=1)
                     samples = np.concatenate((samples, mono))
+                    if personal_sigh is not None and personal_sigh.templates:
+                        from .personal_sigh import SAMPLE_RATE, WINDOW_SAMPLES
+                        personal_block = mono if rate == SAMPLE_RATE else np.interp(
+                            np.arange(round(len(mono) * SAMPLE_RATE / rate)) * rate / SAMPLE_RATE,
+                            np.arange(len(mono)), mono).astype(np.float32)
+                        personal_samples = np.concatenate((personal_samples, personal_block))[-WINDOW_SAMPLES:]
                     if samples.size>round(rate*1.5):
                         samples=samples[-round(rate*1.5):];gate.interrupt()
                     if samples.size < window_frames:
@@ -238,6 +247,14 @@ def _listen(stop, report, *, sensitivity='balanced', playback_probe=None):
                     scores=model.scores(window,rate) if acoustic.breath_like else {}
                     candidate=gate.observe(scores,timestamp,acoustic=acoustic,
                         playback_active=playback_active,sensitivity=sensitivity)
+                    if candidate is not None:
+                        last_personal=now
+                    if (candidate is None and personal_sigh is not None and personal_sigh.templates
+                            and len(personal_samples) == WINDOW_SAMPLES
+                            and not playback_active and now-last_personal >= 15
+                            and personal_sigh.match(personal_samples)):
+                        last_personal=now
+                        candidate=SighCandidate(now,1.)
                     if candidate and not stop.is_set() and not interrupted.is_set():
                         report('candidate', candidate)
         except (sounddevice.PortAudioError, OSError, RuntimeError, ValueError):
@@ -256,13 +273,16 @@ class AudioSensing(QObject):
     _worker_message = Signal(int, str, object)
     MAX_CANDIDATE_AGE_SECONDS = 2.0
 
-    def __init__(self, parent=None, *, listener=None, playback_probe=None, sensitivity='balanced'):
+    def __init__(self, parent=None, *, listener=None, playback_probe=None,
+                 sensitivity='balanced', personal_sigh=None):
         super().__init__(parent)
         self.status = '音频感知已关闭'
         self.sensitivity=sensitivity if sensitivity in {'conservative','balanced','sensitive'} else 'balanced'
         self.playback_probe=playback_probe
+        self.personal_sigh=personal_sigh
         self._listener = listener or (lambda stop,report:_listen(stop,report,
-            sensitivity=self.sensitivity,playback_probe=self.playback_probe))
+            sensitivity=self.sensitivity,playback_probe=self.playback_probe,
+            personal_sigh=self.personal_sigh))
         self._wanted = False
         self._closed = False
         self._failed = False
@@ -355,7 +375,10 @@ class AudioSensing(QObject):
 
     def _listening_status(self):
         label={'conservative':'保守','balanced':'均衡','sensitive':'灵敏'}[self.sensitivity]
-        return '本地音频感知中 · 灵敏度：'+label+(' · 检测到电脑外放，已提高门槛' if self._playback_active else '')
+        personal = (f' · 个人样本 {len(self.personal_sigh.templates)} 段'
+                    if self.personal_sigh is not None and self.personal_sigh.templates else '')
+        return ('本地音频感知中 · 灵敏度：'+label+personal
+                +(' · 检测到电脑外放，已提高门槛' if self._playback_active else ''))
 
     def shutdown(self):
         self._closed = True

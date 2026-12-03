@@ -10,6 +10,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -98,6 +99,9 @@ def _salted_token(process_name: str, title: str, hwnd: int = 0) -> str:
 
 def classify_window(process_name: str, title: str = '', *,
                     is_self: bool = False,
+                    goal: str = '',
+                    allow_rules: tuple[str, ...] = (),
+                    distraction_rules: tuple[str, ...] = (),
                     extra_study: tuple[str, ...] = (),
                     extra_entertainment: tuple[str, ...] = ()) -> str:
     """Classify a foreground window into a coarse study-relevance bucket."""
@@ -107,6 +111,28 @@ def classify_window(process_name: str, title: str = '', *,
     text = (title or '').strip().lower()
     if not proc and not text:
         return 'unknown'
+
+    # Explicit user rules take precedence. A rule may name an executable or a
+    # distinctive title fragment; empty and one-character fragments are ignored.
+    window = f'{proc} {text}'
+    def matches(rules):
+        return any(rule.strip().lower() in window for rule in rules
+                   if len(rule.strip()) >= 2)
+    if matches(allow_rules):
+        return 'study'
+    if matches(distraction_rules):
+        return 'entertainment'
+
+    # Only a clear overlap with the current task can promote an otherwise
+    # distracting window. Generic words such as "study" are too broad.
+    goal_terms = [term for term in re.findall(r'[a-zA-Z0-9]{4,}|[\u4e00-\u9fff]{2,}', goal.lower())
+                  if term not in {'study', 'learn', 'work', '学习', '任务', '作业'}]
+    chinese_goal = ''.join(re.findall(r'[\u4e00-\u9fff]+', goal.lower()))
+    chinese_overlap = any(chinese_goal[i:i+3] in text
+                          for i in range(max(0, len(chinese_goal)-2))
+                          if chinese_goal[i:i+3] not in {'正在学', '学习中', '完成作', '成作业'})
+    if any(term in text for term in goal_terms) or chinese_overlap:
+        return 'study'
 
     study_words = STUDY_KEYWORDS + tuple(w.lower() for w in extra_study if w)
     ent_words = ENTERTAINMENT_KEYWORDS + tuple(w.lower() for w in extra_entertainment if w)
@@ -135,7 +161,9 @@ def classify_window(process_name: str, title: str = '', *,
     return 'neutral'
 
 
-def probe_desktop_activity(now: float | None = None, *, own_pid: int | None = None) -> ActivitySample:
+def probe_desktop_activity(now: float | None = None, *, own_pid: int | None = None,
+                           goal: str = '', allow_rules: tuple[str, ...] = (),
+                           distraction_rules: tuple[str, ...] = ()) -> ActivitySample:
     """Sample Windows foreground window category and user input idle seconds."""
     stamp = time.monotonic() if now is None else float(now)
     if sys.platform != 'win32':
@@ -189,7 +217,9 @@ def probe_desktop_activity(now: float | None = None, *, own_pid: int | None = No
             if user32.GetWindowTextW(hwnd, tbuf, cap) > 0:
                 title = tbuf.value
 
-        category = classify_window(proc_name, title)
+        category = classify_window(proc_name, title, goal=goal,
+                                   allow_rules=allow_rules,
+                                   distraction_rules=distraction_rules)
         token = _salted_token(proc_name, title, int(hwnd))
         return ActivitySample(stamp, category, token, idle_seconds)
     except Exception:
@@ -262,7 +292,7 @@ class DesktopActivityTracker:
                 self._entertainment_seconds = 0.0
 
         # Study stagnation: user stays on the same study/neutral window with sustained input idle.
-        if cat in {'study', 'neutral'}:
+        if cat == 'study':
             if sample.window_token and sample.window_token != self._stagnation_token:
                 self._stagnation_token = sample.window_token
                 # Switching windows resets single-page stagnation (ping-pong is counted separately).
@@ -275,7 +305,7 @@ class DesktopActivityTracker:
         elif cat == 'entertainment':
             self._stagnation_seconds = 0.0
             self._stagnation_token = ''
-        elif cat == 'unknown':
+        elif cat in {'unknown', 'neutral'}:
             self._stagnation_seconds = max(0.0, self._stagnation_seconds - dt)
 
         switch_count = len(self._transitions)

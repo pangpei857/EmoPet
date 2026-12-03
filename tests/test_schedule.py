@@ -7,7 +7,8 @@ from PySide6.QtCore import QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from study_pet.chat_core import build_messages,parse_actions,validate_action
+from study_pet.chat_core import build_messages,explicit_reminder_request,parse_actions,validate_action
+from study_pet.chat_ui import ChatPanel
 from study_pet.history import LOCAL_ZONE
 from study_pet.schedule import ScheduleStore
 from study_pet.schedule_ui import SchedulePanel
@@ -59,6 +60,43 @@ class ScheduleStoreTests(unittest.TestCase):
 
 
 class ScheduleActionTests(unittest.TestCase):
+    def test_local_reminder_only_executes_a_single_clear_request(self):
+        from study_pet.desk_commands import desk_command
+        now=datetime(2026,12,31,18,tzinfo=LOCAL_ZONE)
+        action=desk_command('明天下午三点半交周报，到时候提醒我',now)
+        self.assertEqual((action['start_at'],action['title']),('2027-01-01 15:30','交周报'))
+        for text in ('明天下午三点我要开会吗？','明天三点提醒我交周报','明天15:00我要开组会，提前十分钟提醒',
+                     '明天15:00我要开会然后去吃饭','举例：明天下午三点提醒我开会'):
+            with self.subTest(text=text):
+                self.assertIsNone(desk_command(text,now))
+
+    def test_explicit_chat_reminder_is_saved_and_shown_as_saved(self):
+        self.assertTrue(explicit_reminder_request('帮我设个提醒，明天吃饭'))
+        self.assertFalse(explicit_reminder_request('怎么设置提醒？'))
+        with tempfile.TemporaryDirectory() as directory:
+            store=Store(Path(directory))
+            schedule=ScheduleStore(directory)
+            def save(action):
+                key=schedule.add('event',action['title'],start_at=action['start_at'],
+                                 remind_before_minutes=action.get('remind_minutes'))
+                return '已加入日程：'+action['title'] if key else '日程保存失败。'
+            panel=ChatPanel(store,auto_schedule=save)
+            try:
+                panel.conversation_id=panel.chats.new_conversation('吃饭提醒')
+                turn=panel.chats.start_turn(panel.conversation_id,'帮我设个提醒，六点十分的提醒','chat','test')
+                panel._turn_id=turn
+                panel._turns=panel.chats.turns(panel.conversation_id)
+                panel._purpose='chat'
+                panel._testing=False
+                panel.on_complete('好的。\n<<ACTION {"type":"add_event","title":"去吃饭","start_at":"2099-12-03 18:10","remind_minutes":0}>>','stop')
+                self.assertEqual(len(schedule.items()),1)
+                self.assertIn('桌宠已确认',panel.chats.turns(panel.conversation_id)[0]['answer'])
+                self.assertEqual(panel.chats.applied_actions(turn),{0})
+                self.assertFalse(panel.action_layout.itemAt(0).widget().isEnabled())
+            finally:
+                panel.shutdown()
+                panel.deleteLater()
+
     def test_actions_and_local_time(self):
         now=datetime(2026,12,3,10,tzinfo=LOCAL_ZONE)
         self.assertIn('2026-12-03（周四）10:00',build_messages([], '明天下午见',current_time=now)[0]['content'])
@@ -98,6 +136,37 @@ class ScheduleIntegrationTests(unittest.TestCase):
         self.assertEqual(self.c.pet.bubble.reminder_id,key)
         self.assertTrue(self.c.respond_to_reminder(key,'schedule_done'))
         self.assertEqual(self.c.schedule.item(key)['status'],'done')
+
+    def test_desk_chat_without_key_remembers_and_reminds_across_sessions(self):
+        self.c.pet.canvas.double_clicked.emit()
+        panel=self.c.chat_panel
+        self.assertEqual(self.c.panel.sections.currentIndex(),1)
+        def say(text):
+            panel.composer.setPlainText(text)
+            self.assertTrue(panel.send())
+            return panel.chats.turns(panel.conversation_id)[-1]['answer']
+        self.assertIn('已记下',say('记住我喜欢先听结论'))
+        panel.new_conversation()
+        self.assertIn('先听结论',panel.read_long_memory())
+        self.assertIn('2026-12-04 15:00',say('明天下午三点我要开组会'))
+        self.assertIn('开组会',say('明天有什么安排？'))
+        self.assertEqual(len(self.c.schedule.items()),1)
+        self.assertEqual(self.c.schedule.due_reminders(self.now),[])
+        self.now+=timedelta(days=1,hours=5)
+        self.c.scan_schedule()
+        self.assertEqual(self.c.pet.bubble.reminder_kind,'schedule_due')
+        self.c.long_memory.set_enabled(False)
+        self.assertIn('已关闭',say('以后回答简短一点'))
+        self.assertEqual(len(self.c.long_memory.items('preference')),1)
+        self.c.pet.badge.click()
+        self.assertEqual(self.c.panel.sections.currentIndex(),0)
+
+    def test_expired_chat_reminder_is_not_saved_late(self):
+        self.now=datetime(2026,12,3,19,35,tzinfo=LOCAL_ZONE)
+        result=self.c.execute_chat_action(
+            {'type':'add_event','title':'去吃饭','start_at':'2026-12-03 18:10','remind_minutes':0})
+        self.assertIn('时间已过',result)
+        self.assertEqual(self.c.schedule.items(),[])
 
     def test_panel_add_complete_delete_and_bubble_sizes(self):
         self.c.show_schedule();panel=self.c.schedule_panel

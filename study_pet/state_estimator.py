@@ -321,7 +321,8 @@ class MultimodalStateEstimator:
 
         # Dimension 4: Desktop stagnation or rapid reference ping-pong
         strong_desktop = False
-        if act is not None and learning_mode in {'computer', 'mixed'} and presence in {'present', 'unobserved'}:
+        if (act is not None and act.category == 'study'
+                and learning_mode in {'computer', 'mixed'} and presence in {'present', 'unobserved'}):
             stagnant = act.study_stagnation_seconds >= stag_l2
             ping_pong = act.ping_pong_count_60s >= 3 and act.idle_seconds >= 5.0
             if stagnant or ping_pong:
@@ -379,15 +380,12 @@ class MultimodalStateEstimator:
                 score = max(score, 0.45)
                 reasons.append('切出到休闲窗口')
 
-        # Channel 2: High-frequency non-reference window scattering
+        # Channel 2: Window switching alone does not establish irrelevance.
         scatter_switches = 0
         if act is not None:
             scatter_switches = max(0, act.switch_count_60s - act.ping_pong_count_60s)
             if scatter_switches >= 7 and not act.actively_typing:
-                score = max(score, 0.78)
-                confirmed = True
-                if subkind == 'general':
-                    subkind = 'scatter'
+                score = max(score, 0.42)
                 reasons.append('短时间频繁切换窗口')
             elif scatter_switches >= 5 and not act.actively_typing:
                 score = max(score, 0.42)

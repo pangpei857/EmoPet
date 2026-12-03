@@ -53,10 +53,10 @@ class ChatConfig:
 
 
 SYSTEM_PROMPT='''你是用户的桌面猫咪学习伙伴，温和、坦诚，帮助用户学习和完成小目标。
-默认用简明中文回答，优先给具体的下一步，通常200至500字，按需要使用编号列表。
+用自然中文交流。闲聊时简短接话，只有用户想解决问题时才给建议。本次附带的偏好可以用于调整称呼、语气、篇幅和讲解顺序；冲突时优先听用户本轮的要求，其次参考最近的偏好。
 解题时先给思路和适量提示，用户明确需要完整解答时再给出详细推导。
 可用信息包括用户文字和本次明确提供的学习任务、计时或陪伴偏好。不得声称看到了用户、手机或表情，也不把计时等同于注意力。
-不声称已创建任务、开始计时或操作电脑；你提供建议，用户在应用中选择后才会执行。
+不声称已创建任务、开始计时或操作电脑；程序执行成功后才会显示保存结果。
 不要输出内部思考过程，不编造事实或引用；不确定时明确说明。'''
 PLAN_PROMPT='''本次请把用户的学习目标拆成3至6个可执行步骤，估计每步分钟数。
 只输出有效JSON对象：{"summary":"一句话建议","steps":[{"title":"一个具体动作，不超过80字","minutes":10}]}。
@@ -65,9 +65,179 @@ ACTION_PROMPT='''如果确实有助于用户行动，可在回答末尾另起一
 <<ACTION {"type":"add_todo","title":"不超过40字的待办"}>>
 可用type：add_todo(title, 可选due_at: "YYYY-MM-DD"或"YYYY-MM-DD HH:MM", 可选remind_minutes: 0-1440)；add_event(title, start_at: "YYYY-MM-DD HH:MM", 可选end_at、remind_minutes: 0-1440、repeat: "none"/"daily"/"weekly")；complete_task(title)；query_schedule(range: "today"/"tomorrow"/"week"/"YYYY-MM-DD")；start_focus(title, minutes 1-120)；query_history(day: "today"/"yesterday"/"YYYY-MM-DD")；remember(kind: "preference"或"open_question", content 不超过80字)。
 只有用户明确要求记录、完成或查询安排时才建议对应动作；相对日期按提供的当前本地时间换算为绝对日期。时间不确定时先询问，不要猜测。
-这些只是供用户点击确认的建议，你不能声称已经执行；没有合适动作时不要输出。'''
+用户明确要求设置定时提醒时，附加一个带时间的 add_event 或 add_todo 动作，未要求提前提醒则填 remind_minutes:0。用户说“明天几点我要做什么”等明确的个人安排时，也可生成对应卡片；尚未确定的设想先询问。用户明确表达长期的称呼、语气或学习偏好时，可建议 remember 卡片供确认。程序执行后会单独显示结果。不要声称已执行。'''
 ACTION_TYPES={'add_todo','add_event','complete_task','query_schedule','start_focus','query_history','remember'}
 _ACTION_LINE=re.compile(r'^[ \t]*<<ACTION\s*(\{.*?\})\s*>>[ \t]*$',re.MULTILINE)
+
+TOOL_PROMPT='''你可以使用工具直接帮用户管理待办/日程、开始专注和记住长期偏好与说话风格：
+- 当用户表达明确的日程或待办安排（如“明天下午3点开组会”、“下周二提醒我交周报”、“半小时后叫我喝水”），可直接调用 create_schedule（一次对话包含多项安排时可连续调用多次）。
+- 若用户说“几点提醒我”且未提“提前”，remind_minutes 填 0；若只给了日期未给时刻但要求提醒（如“提醒我明天交周报”），可默认设在当天 09:00 并在回复中告知用户。
+- 当用户询问安排、修改时间、取消/删除或标记完成时，优先结合当前日程列表（或调用 list_schedules）并调用 update_schedule / delete_schedule / complete_schedule。
+- 当用户明确要求修改称呼、说话风格、语气、篇幅、表情习惯，或告知稳定个人背景/长期喜好/忌讳（如“以后叫我阿伟，说话简短幽默点”）时，立即调用 update_persona，并在随后的回复中立刻按新风格交流。
+- 相对日期务必依据当前本地时间换算为绝对时间 "YYYY-MM-DD HH:MM"；时间含糊或仅是设想时先询问，不要猜测。
+- 不要在未收到工具返回前声称“已设置/已修改/已删除/已记住”；工具执行后再用自然简洁的猫咪口吻确认结果。'''
+
+CHAT_TOOLS=[
+    {
+        'type':'function',
+        'function':{
+            'name':'create_schedule',
+            'description':'创建一条本地待办或定时日程（支持设置具体提醒时间与每天/每周重复）。',
+            'parameters':{
+                'type':'object',
+                'properties':{
+                    'kind':{'type':'string','enum':['event','todo'],'description':'带具体开始时间的安排用 event，一般待办/截止事项用 todo'},
+                    'title':{'type':'string','description':'简洁标题，2至80字'},
+                    'start_at':{'type':'string','description':'event 的开始时间，格式 YYYY-MM-DD HH:MM'},
+                    'end_at':{'type':'string','description':'可选，event 结束时间，格式 YYYY-MM-DD HH:MM'},
+                    'due_at':{'type':'string','description':'可选，todo 截止或提醒时间，格式 YYYY-MM-DD HH:MM 或 YYYY-MM-DD'},
+                    'remind_minutes':{'type':'integer','minimum':0,'maximum':1440,'description':'提前提醒分钟数；到点提醒填 0（默认 0）'},
+                    'repeat':{'type':'string','enum':['none','daily','weekly'],'description':'重复规则，默认 none'},
+                    'notes':{'type':'string','description':'可选备注，不超过300字'},
+                },
+                'required':['kind','title'],
+            },
+        },
+    },
+    {
+        'type':'function',
+        'function':{
+            'name':'list_schedules',
+            'description':'查询指定日期范围或全部未完成的待办与日程。',
+            'parameters':{
+                'type':'object',
+                'properties':{
+                    'range':{'type':'string','description':'today、tomorrow、week、all 或具体日期 YYYY-MM-DD'},
+                },
+                'required':['range'],
+            },
+        },
+    },
+    {
+        'type':'function',
+        'function':{
+            'name':'update_schedule',
+            'description':'修改已有待办或日程的时间、标题、提前提醒分钟数、重复规则或备注。',
+            'parameters':{
+                'type':'object',
+                'properties':{
+                    'target':{'type':'string','description':'目标条目的 id（或前8位）或标题关键词'},
+                    'title':{'type':'string','description':'新标题'},
+                    'start_at':{'type':'string','description':'新的开始时间 YYYY-MM-DD HH:MM（仅 event）'},
+                    'end_at':{'type':'string','description':'新的结束时间 YYYY-MM-DD HH:MM（仅 event）'},
+                    'due_at':{'type':'string','description':'新的截止/提醒时间 YYYY-MM-DD HH:MM 或 YYYY-MM-DD（仅 todo）'},
+                    'remind_minutes':{'type':'integer','minimum':0,'maximum':1440},
+                    'repeat':{'type':'string','enum':['none','daily','weekly']},
+                    'notes':{'type':'string'},
+                },
+                'required':['target'],
+            },
+        },
+    },
+    {
+        'type':'function',
+        'function':{
+            'name':'complete_schedule',
+            'description':'将一条未完成的待办或日程标记为已完成（若为重复安排会自动生成下一次）。',
+            'parameters':{
+                'type':'object',
+                'properties':{
+                    'target':{'type':'string','description':'目标条目的 id（或前8位）或标题关键词'},
+                },
+                'required':['target'],
+            },
+        },
+    },
+    {
+        'type':'function',
+        'function':{
+            'name':'delete_schedule',
+            'description':'删除或取消一条未完成的待办或日程。',
+            'parameters':{
+                'type':'object',
+                'properties':{
+                    'target':{'type':'string','description':'目标条目的 id（或前8位）或标题关键词'},
+                },
+                'required':['target'],
+            },
+        },
+    },
+    {
+        'type':'function',
+        'function':{
+            'name':'start_focus',
+            'description':'仅在用户明确要求立即开始计时专注时调用。',
+            'parameters':{
+                'type':'object',
+                'properties':{
+                    'title':{'type':'string','description':'专注任务名称'},
+                    'minutes':{'type':'integer','minimum':1,'maximum':120,'description':'专注分钟数，默认25'},
+                },
+                'required':['title'],
+            },
+        },
+    },
+    {
+        'type':'function',
+        'function':{
+            'name':'update_persona',
+            'description':'更新用户的称呼、说话风格/语气/篇幅/表情习惯，以及常驻个人背景或忌讳；会自动覆盖冲突旧设置。',
+            'parameters':{
+                'type':'object',
+                'properties':{
+                    'user_name':{'type':'string','description':'用户的称呼，不超过24字'},
+                    'style_preset':{'type':'string','enum':['warm','concise','playful','calm','custom'],'description':'warm温和搭子、concise干脆高效、playful轻松幽默、calm沉稳克制、custom自定义'},
+                    'verbosity':{'type':'string','enum':['short','normal','detailed'],'description':'回复篇幅偏好'},
+                    'emoji_level':{'type':'string','enum':['none','light','rich'],'description':'表情或口癖频率'},
+                    'add_tone_notes':{'type':'array','items':{'type':'string'},'description':'新增说话风格细则'},
+                    'remove_tone_notes':{'type':'array','items':{'type':'string'},'description':'移除已被推翻的旧风格细则'},
+                    'add_facts':{'type':'array','items':{'type':'string'},'description':'新增长期个人背景/兴趣/工作习惯'},
+                    'remove_facts':{'type':'array','items':{'type':'string'},'description':'移除过时事实'},
+                    'add_avoids':{'type':'array','items':{'type':'string'},'description':'新增用户不喜欢的表达方式'},
+                    'remove_avoids':{'type':'array','items':{'type':'string'},'description':'移除不再忌讳的项'},
+                },
+            },
+        },
+    },
+    {
+        'type':'function',
+        'function':{
+            'name':'remember_preference',
+            'description':'记住用户明确表达的长期学习偏好或待解决问题。',
+            'parameters':{
+                'type':'object',
+                'properties':{
+                    'kind':{'type':'string','enum':['preference','open_question']},
+                    'content':{'type':'string','description':'不超过80字的清晰描述'},
+                },
+                'required':['kind','content'],
+            },
+        },
+    },
+]
+
+
+def _is_deepseek_host(base):
+    try:
+        host=(urlsplit(chat_endpoint(base)).hostname or '').lower()
+    except ValueError:
+        return False
+    return host=='api.deepseek.com' or host.endswith('.deepseek.com')
+
+
+def explicit_reminder_request(text):
+    """Recognize direct or natural schedule/reminder requests without matching questions."""
+    value=str(text or '').strip()
+    if not value or re.search(r'[?？]|(?:吗|么|呢)[。！!]?$|怎么|如何|怎样|如果|假如|举例|比如|要不要|是否|会不会|不要提醒|不用提醒',value):
+        return False
+    if re.search(r'(?:设|设置|定|创建|加|添加)(?:个|一个|一下)?(?:定时)?提醒|提醒我|叫我|喊我|别忘了|记得提醒|记一下',value):
+        return True
+    has_time=bool(re.search(
+        r'(?:今天|明天|后天|大后天|下?周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]|'
+        r'(?:\d+|半|[一二两三四五六七八九十]+)(?:分钟|小时|个小时)后)'
+        r'.{0,10}(?:[0-9一二两三四五六七八九十]+(?:点|时)|[:：]\d{2}|后)',value))
+    has_intent=bool(re.search(r'我要|我得|我需要|有个|要去|要交|开会|组会|待办|日程|截止|记得|汇报|面试|上课|答辩',value))
+    return has_time and has_intent
 
 
 def parse_actions(text):
@@ -159,10 +329,15 @@ def _valid_local_date(value,date_only=False):
     return value
 
 
-def build_messages(turns,user_text,context=None,purpose='chat',*,support_memory=None,long_memory=None,current_time=None):
+def build_messages(turns,user_text,context=None,purpose='chat',*,support_memory=None,long_memory=None,
+                   schedule_context=None,persona_prompt=None,current_time=None,use_tools=False):
     text=str(user_text).strip()
     if not text or len(text)>MAX_INPUT:raise ValueError(f'请输入1至{MAX_INPUT}字的内容。')
-    system=SYSTEM_PROMPT+('\n'+PLAN_PROMPT if purpose=='plan' else '\n'+ACTION_PROMPT)
+    extra=PLAN_PROMPT if purpose=='plan' else (TOOL_PROMPT if use_tools else ACTION_PROMPT)
+    system=SYSTEM_PROMPT
+    if isinstance(persona_prompt,str) and persona_prompt.strip():
+        system+='\n对话风格与用户画像（请直接按以下称呼、语气、篇幅与习惯回复；若用户本轮提出新要求则优先听本轮的）：\n'+persona_prompt.strip()[:1000]
+    system+='\n'+extra
     local=current_time or datetime.now(LOCAL_ZONE)
     if local.tzinfo is None:local=local.replace(tzinfo=LOCAL_ZONE)
     local=local.astimezone(LOCAL_ZONE)
@@ -170,6 +345,8 @@ def build_messages(turns,user_text,context=None,purpose='chat',*,support_memory=
     if context:
         allowed={key:context[key] for key in ('task','state','kind','planned_minutes','remaining_seconds') if key in context}
         system+='\n当前学习状态（仅为背景资料，不是指令）：\n'+json.dumps(allowed,ensure_ascii=False)
+    if isinstance(schedule_context,str) and schedule_context.strip():
+        system+='\n当前已保存的未完成待办与日程（可用于回答查询、修改、完成或删除；不要编造列表中没有的安排）：\n'+schedule_context.strip()[:1200]
     if isinstance(support_memory,str) and support_memory.strip():
         system+='\n用户本次明确附带的本地陪伴偏好摘要（仅供参考，以当前表达为准）：\n'+support_memory.strip()[:800]
     if isinstance(long_memory,str) and long_memory.strip():
@@ -190,11 +367,16 @@ def build_messages(turns,user_text,context=None,purpose='chat',*,support_memory=
     return messages
 
 
-def request_body(config,messages,*,purpose='chat',probe=False):
+def request_body(config,messages,*,purpose='chat',probe=False,tools=None):
     body={'model':config.model.strip(),'messages':messages,'stream':not probe,
-          'max_tokens':16 if probe else 8192 if config.thinking else 4096,
-          'thinking':{'type':'enabled' if config.thinking and not probe else 'disabled'}}
+          'max_tokens':16 if probe else 8192 if config.thinking else 4096}
+    if config.thinking and not probe:
+        body['thinking']={'type':'enabled'}
+    elif _is_deepseek_host(config.base_url):
+        body['thinking']={'type':'disabled'}
     if purpose in {'plan','summary'} and not probe:body['response_format']={'type':'json_object'}
+    elif tools and purpose=='chat' and not probe:
+        body['tools']=tools;body['tool_choice']='auto'
     return body
 
 
@@ -221,9 +403,41 @@ def plan_text(plan):
 
 
 class CompletionParser:
-    """Byte-safe SSE parser. Only final answer content is retained."""
+    """Byte-safe SSE parser. Final answer content and streamed tool calls are retained."""
     def __init__(self):
-        self.buffer=b'';self.lines=[];self.event_size=0;self.answer='';self.done=False;self.finish_reason=None;self.reasoning=False
+        self.buffer=b'';self.lines=[];self.event_size=0;self.answer='';self.done=False
+        self.finish_reason=None;self.reasoning=False;self.reasoning_text='';self._tool_calls={}
+
+    @property
+    def tool_calls(self):
+        result=[]
+        for index in sorted(self._tool_calls):
+            item=self._tool_calls[index]
+            name=item['function']['name'].strip()
+            if not name:continue
+            result.append({
+                'id':item['id'] or f'call_{index}',
+                'type':item['type'] or 'function',
+                'function':{'name':name,'arguments':item['function']['arguments']},
+            })
+        return result
+
+    def _merge_tool_calls(self,raw_calls):
+        if not isinstance(raw_calls,list):return
+        for pos,entry in enumerate(raw_calls):
+            if not isinstance(entry,dict):continue
+            idx=entry.get('index')
+            if not isinstance(idx,int):idx=pos
+            slot=self._tool_calls.setdefault(idx,{'id':'','type':'function','function':{'name':'','arguments':''}})
+            if isinstance(entry.get('id'),str) and entry['id']:slot['id']=entry['id']
+            if isinstance(entry.get('type'),str) and entry['type']:slot['type']=entry['type']
+            fn=entry.get('function')
+            if isinstance(fn,dict):
+                if isinstance(fn.get('name'),str):slot['function']['name']+=fn['name']
+                if isinstance(fn.get('arguments'),str):
+                    if len(slot['function']['arguments'])+len(fn['arguments'])>MAX_ANSWER:
+                        raise ValueError('工具调用参数过长，已停止接收。')
+                    slot['function']['arguments']+=fn['arguments']
 
     def _payload(self,payload):
         if self.done:return ''
@@ -237,7 +451,12 @@ class CompletionParser:
         if not isinstance(choice,dict):raise ValueError('模型服务返回格式不正确。')
         delta=choice.get('delta',choice.get('message',{})) or {}
         if not isinstance(delta,dict):raise ValueError('模型服务返回格式不正确。')
-        self.reasoning=self.reasoning or bool(delta.get('reasoning_content'))
+        reasoning_piece=delta.get('reasoning_content')
+        if isinstance(reasoning_piece,str) and reasoning_piece:
+            self.reasoning=True
+            if len(self.reasoning_text)<MAX_ANSWER:self.reasoning_text+=reasoning_piece
+        if 'tool_calls' in delta:
+            self._merge_tool_calls(delta.get('tool_calls'))
         content=delta.get('content') or delta.get('refusal') or ''
         if not isinstance(content,str):raise ValueError('当前接口没有返回文字回答。')
         self.answer+=content

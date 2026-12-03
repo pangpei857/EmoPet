@@ -25,7 +25,7 @@ def display(value):
 
 class ScheduleStore:
     def __init__(self,directory,clock=utc_now):
-        self.path=Path(directory)/'schedule.sqlite3';self.clock=clock;self.error=''
+        self.path=Path(directory)/'schedule.sqlite3';self.clock=clock;self.error='';self.revision=0
         self._run(self._schema,None,write=True)
 
     @staticmethod
@@ -44,7 +44,10 @@ class ScheduleStore:
             self.path.parent.mkdir(parents=True,exist_ok=True)
             with closing(sqlite3.connect(self.path,timeout=3)) as c:
                 c.row_factory=sqlite3.Row
-                with c:return operation(c)
+                with c:result=operation(c)
+            self.error=''
+            if write:self.revision+=1
+            return result
         except (sqlite3.Error,OSError):
             logging.exception('Schedule database operation failed')
             self.error='本地日程暂时无法读写。';return default
@@ -127,6 +130,67 @@ class ScheduleStore:
                 due_at=shift(old['due_at']),remind_before_minutes=old['remind_before_minutes'],
                 repeat_rule=old['repeat_rule'],notes=old['notes'],source=old['source'],source_turn_id=old['source_turn_id'])
         return item_id
+
+    def acknowledge(self,item_id):
+        old=self.item(item_id)
+        if not old or old['status']!='open':return None
+        if old['repeat_rule'] in {'daily','weekly'} and (old['start_at'] or old['due_at']):
+            return self.complete(item_id)
+        return item_id
+
+    def open_count(self):
+        return self._run(lambda c:int(c.execute("SELECT COUNT(*) FROM schedule_items WHERE status='open'").fetchone()[0]),0)
+
+    def restore(self,snapshot):
+        if not isinstance(snapshot,dict) or not snapshot.get('id'):return False
+        cols=('id','kind','title','notes','start_at','end_at','due_at','remind_before_minutes',
+              'repeat_rule','status','reminded_at','snooze_until','source','source_turn_id','created_at','updated_at')
+        values=tuple(snapshot.get(k) for k in cols)
+        return self._run(lambda c:c.execute(
+            'INSERT OR REPLACE INTO schedule_items VALUES('+','.join('?'*len(cols))+')',values).rowcount>=1,False,write=True)
+
+    def restore_fields(self,item_id,snapshot):
+        if not isinstance(snapshot,dict):return False
+        def save(c):
+            return c.execute('''UPDATE schedule_items SET title=?,notes=?,start_at=?,end_at=?,due_at=?,
+                remind_before_minutes=?,repeat_rule=?,status=?,reminded_at=?,snooze_until=?,updated_at=? WHERE id=?''',
+                (snapshot['title'],snapshot.get('notes',''),snapshot.get('start_at'),snapshot.get('end_at'),
+                 snapshot.get('due_at'),snapshot.get('remind_before_minutes',0),snapshot.get('repeat_rule','none'),
+                 snapshot.get('status','open'),snapshot.get('reminded_at'),snapshot.get('snooze_until'),
+                 stamp(self.clock()),item_id)).rowcount==1
+        return self._run(save,False,write=True)
+
+    def find_by_ref(self,ref):
+        query=' '.join(str(ref or '').split())
+        if not query:return []
+        exact=self.item(query)
+        if exact and exact['status']=='open':return [exact]
+        open_rows=self.items(status='open')
+        low=query.lower()
+        prefix=[r for r in open_rows if len(low)>=6 and r['id'].lower().startswith(low)]
+        if len(prefix)==1:return prefix
+        exact_title=[r for r in open_rows if r['title'].lower()==low]
+        if exact_title:return exact_title
+        return [r for r in open_rows if low in r['title'].lower() or r['title'].lower() in low]
+
+    def prompt_context(self,now=None,limit=12):
+        now_dt=local_time(now or self.clock()).astimezone(LOCAL_ZONE)
+        cutoff=(now_dt+timedelta(days=7)).date().isoformat()
+        rows=self.items(status='open',limit=60)
+        selected=[]
+        for r in rows:
+            raw=r['start_at'] or r['due_at']
+            if raw:
+                when=datetime.fromisoformat(raw).astimezone(LOCAL_ZONE)
+                if when.date().isoformat()>cutoff:continue
+                when_str=when.strftime('%Y-%m-%d %H:%M')
+            else:
+                when_str='无时间'
+            repeat={'daily':' 每天','weekly':' 每周'}.get(r['repeat_rule'],'')
+            kind='日程' if r['kind']=='event' else '待办'
+            selected.append(f"- [id:{r['id'][:8]}] {kind} | {when_str}{repeat} | {r['title']}")
+            if len(selected)>=limit:break
+        return '\n'.join(selected)
 
     def reopen(self,item_id):return self._run(lambda c:c.execute("UPDATE schedule_items SET status='open',reminded_at=NULL,snooze_until=NULL,updated_at=? WHERE id=?",(stamp(self.clock()),item_id)).rowcount==1,False,write=True)
     def delete(self,item_id):return self._run(lambda c:c.execute('DELETE FROM schedule_items WHERE id=?',(item_id,)).rowcount==1,False,write=True)

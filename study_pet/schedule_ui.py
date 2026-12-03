@@ -11,6 +11,7 @@ from .schedule import display
 class SchedulePanel(QWidget):
     focus_requested=Signal(str,int)
     reminders_changed=Signal(bool)
+    schedule_changed=Signal(str,str)
 
     def __init__(self,schedule,reminders_enabled=True):
         super().__init__();self.schedule=schedule;self.setWindowTitle('待办与日程')
@@ -42,7 +43,7 @@ class SchedulePanel(QWidget):
                                ('送到专注面板',self.focus_selected),('删除',self.delete_selected)]:
             b=QPushButton(label);b.clicked.connect(callback);actions.addWidget(b)
         layout.addLayout(actions)
-        note=QLabel('所有安排只保存在本机；聊天中的建议需要点击卡片才会写入。')
+        note=QLabel('所有安排只保存在本机；明确要求设置定时提醒会自动保存，其他建议需点击卡片。')
         layout.addWidget(note);self.refresh_data()
 
     def selected(self):
@@ -68,17 +69,21 @@ class SchedulePanel(QWidget):
     def add_item(self):
         kind='event' if self.kind.currentIndex() else 'todo'
         when=self.when.dateTime().toPython().replace(tzinfo=LOCAL_ZONE) if self.timed.isChecked() else None
-        key=self.schedule.add(kind,self.title_edit.text(),start_at=when if kind=='event' else None,
+        title=self.title_edit.text().strip()
+        key=self.schedule.add(kind,title,start_at=when if kind=='event' else None,
             due_at=when if kind=='todo' else None,remind_before_minutes=self.minutes.value(),
             repeat_rule=self.repeat.currentData())
         if not key:QMessageBox.warning(self,'无法添加','请填写标题；日程还需要勾选并设置时间。');return
-        self.title_edit.clear();self.refresh_data()
+        self.title_edit.clear();self.refresh_data();self.schedule_changed.emit('add',title)
 
     def toggle_complete(self):
         r=self.selected()
         if r:
-            self.schedule.reopen(r['id']) if r['status']=='done' else self.schedule.complete(r['id'])
-            self.refresh_data()
+            if r['status']=='done':
+                self.schedule.reopen(r['id']);action='reopen'
+            else:
+                self.schedule.complete(r['id']);action='complete'
+            self.refresh_data();self.schedule_changed.emit(action,r['title'])
 
     def edit_selected(self):
         r=self.selected()
@@ -114,6 +119,7 @@ class SchedulePanel(QWidget):
                 'end_at':end.dateTime().toPython().replace(tzinfo=LOCAL_ZONE) if r['kind']=='event' and end_timed.isChecked() else None,
                 'due_at':value if r['kind']=='todo' else None}
         if not self.schedule.update(r['id'],**fields):QMessageBox.warning(self,'无法保存','标题或时间无效。')
+        else:self.schedule_changed.emit('edit',title.text().strip())
         self.refresh_data()
 
     def focus_selected(self):
@@ -124,4 +130,4 @@ class SchedulePanel(QWidget):
         r=self.selected()
         if r and QMessageBox.question(self,'删除安排',f'删除“{r["title"]}”？',
             QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes:
-            self.schedule.delete(r['id']);self.refresh_data()
+            self.schedule.delete(r['id']);self.refresh_data();self.schedule_changed.emit('delete',r['title'])
