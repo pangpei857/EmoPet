@@ -1,6 +1,8 @@
 """Local CPU vision. Imported in the sensor process, never by the pet painter."""
+import math
 from pathlib import Path
 from dataclasses import replace
+import threading
 import time
 
 import cv2
@@ -11,6 +13,33 @@ from .perception import Box, FaceFeatures, Observation
 MODEL_DIR=Path(__file__).resolve().parents[1]/'assets'/'models'
 PHONE_MIN_SCORE = .38
 PERSON_MIN_SCORE = .45
+LOW_LIGHT_TRIGGER = 58.0
+LOW_LIGHT_FLOOR = 4.0
+_THREAD_LOCAL = threading.local()
+
+
+def _get_clahe():
+    clahe = getattr(_THREAD_LOCAL, 'clahe', None)
+    if clahe is None:
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        _THREAD_LOCAL.clahe = clahe
+    return clahe
+
+
+def enhance_low_light(bgr):
+    """Boost dim desk-lamp frames for inference without altering preview frames or covered cameras."""
+    if bgr is None or bgr.size == 0 or bgr.ndim != 3:
+        return bgr
+    sample = bgr[::4, ::4] if bgr.shape[0] >= 16 and bgr.shape[1] >= 16 else bgr
+    mean_luma = float(sample.mean())
+    if mean_luma >= LOW_LIGHT_TRIGGER or mean_luma <= LOW_LIGHT_FLOOR:
+        return bgr
+    gamma = max(0.42, min(0.82, math.log(92.0 / 255.0) / math.log(max(mean_luma, 1.0) / 255.0)))
+    lut = np.clip(np.rint(((np.arange(256, dtype=np.float32) / 255.0) ** gamma) * 255.0), 0, 255).astype(np.uint8)
+    lifted = cv2.LUT(bgr, lut)
+    ycrcb = cv2.cvtColor(lifted, cv2.COLOR_BGR2YCrCb)
+    ycrcb[:, :, 0] = _get_clahe().apply(ycrcb[:, :, 0])
+    return cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
 
 
 def _decode_class(output,width,height,ratio,pad_x,pad_y,category,threshold):
@@ -104,6 +133,7 @@ class PhoneDetector:
         return self._phones_with_slice(source, persons[0], phones), persons
 
     def _detect_frame(self,bgr):
+        bgr = enhance_low_light(bgr)
         h,w=bgr.shape[:2];ratio=min(self.size/w,self.size/h)
         nw,nh=round(w*ratio),round(h*ratio)
         left,top=(self.size-nw)//2,(self.size-nh)//2
@@ -229,7 +259,8 @@ class VisionEngine:
         """Face and hand tracking never waits for the phone model."""
         started=time.monotonic();now=started if timestamp is None else timestamp
         stamp=max(self._timestamp+1,int(now*1000));self._timestamp=stamp
-        rgb=cv2.cvtColor(bgr,cv2.COLOR_BGR2RGB)
+        work_bgr=enhance_low_light(bgr)
+        rgb=cv2.cvtColor(work_bgr,cv2.COLOR_BGR2RGB)
         image=self.mp.Image(image_format=self.mp.ImageFormat.SRGB,data=rgb)
         face_started=time.monotonic()
         faces=self.face.detect_for_video(image,stamp)
@@ -243,7 +274,7 @@ class VisionEngine:
             face_boxes.append(Box(max(0.,min(xs)),max(0.,min(ys)),min(1.,max(xs)),min(1.,max(ys))))
             categories=faces.face_blendshapes[index] if index<len(faces.face_blendshapes) else ()
             matrices=getattr(faces,'facial_transformation_matrixes',())
-            measurements=face_measurements(landmarks,matrices[index] if index<len(matrices) else None,bgr,face_boxes[-1])
+            measurements=face_measurements(landmarks,matrices[index] if index<len(matrices) else None,work_bgr,face_boxes[-1])
             features.append(FaceFeatures(face_boxes[-1],tuple((item.category_name,float(item.score)) for item in categories),**measurements))
         single=features[0] if len(features)==1 else None
         score=single.brow_score if single is not None else 0.
@@ -252,7 +283,7 @@ class VisionEngine:
         return rgb,Observation(now,(),hand_points,tuple(face_boxes),score,down,
             (time.monotonic()-started)*1000,face_ms=face_ms,hand_ms=hand_ms,
             face_features=tuple(features),brow_valid=single is not None and single.brow_valid,
-            frame_ok=15<float(cv2.cvtColor(bgr,cv2.COLOR_BGR2GRAY).mean())<245)
+            frame_ok=15<float(cv2.cvtColor(work_bgr,cv2.COLOR_BGR2GRAY).mean())<245)
 
     def close(self):
         for detector in (self.face,self.hand):

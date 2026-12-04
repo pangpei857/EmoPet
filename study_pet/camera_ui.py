@@ -3,7 +3,7 @@ import time
 from dataclasses import replace
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractSpinBox,QCheckBox,QComboBox,QDoubleSpinBox,QFileDialog,QFormLayout,
     QHBoxLayout,QLabel,QLayout,QPushButton,QScrollArea,QSizePolicy,QSpinBox,QVBoxLayout,QWidget,QGroupBox)
 
@@ -33,11 +33,11 @@ class _StepButtons:
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus);button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setAutoRepeat(True);button.setAutoRepeatDelay(400);button.setAutoRepeatInterval(100)
             button.setStyleSheet('''QPushButton { padding:0; min-width:0; min-height:0;
-                border:0; border-left:1px solid #DCE4DD; border-radius:0;
-                background:#FFF3CE; color:#6F501C; font-size:17px; font-weight:600; }
-                QPushButton:hover { background:#FFE4A0; }
-                QPushButton:pressed { background:#F3CF70; }
-                QPushButton:disabled { color:#B9B6AC; background:#F2F2EB; }''')
+                border:0; border-left:1px solid #E3DCCB; border-radius:0;
+                background:#FBF2D8; color:#614415; font-size:16px; font-weight:700; }
+                QPushButton:hover { background:#FCE29A; }
+                QPushButton:pressed { background:#EFC862; }
+                QPushButton:disabled { color:#B9B5AA; background:#F3F0E7; }''')
         self.plus_button.clicked.connect(self.stepUp);self.minus_button.clicked.connect(self.stepDown)
         self.valueChanged.connect(self.update_steps)
 
@@ -83,6 +83,8 @@ class PreviewCanvas(QWidget):
 
     def paintEvent(self,event):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        clip=QPainterPath();clip.addRoundedRect(QRectF(self.rect()),12,12)
+        p.setClipPath(clip)
         p.fillRect(self.rect(),QColor('#202D2C'))
         if self.image is None:
             p.setPen(QColor('#D1DBD4'))
@@ -90,7 +92,12 @@ class PreviewCanvas(QWidget):
             return
         size=self.image.size().scaled(self.size(),Qt.AspectRatioMode.KeepAspectRatio)
         target=QRectF((self.width()-size.width())/2,(self.height()-size.height())/2,size.width(),size.height())
-        p.drawImage(target,self.image.mirrored(True,False) if self.mirrored else self.image)
+        if self.mirrored:
+            drawn = (self.image.flipped(Qt.Orientation.Horizontal)
+                     if hasattr(self.image, 'flipped') else self.image.mirrored(True, False))
+        else:
+            drawn = self.image
+        p.drawImage(target, drawn)
         def point(x,y):return QPointF(target.x()+(1-x if self.mirrored else x)*target.width(),target.y()+y*target.height())
         def box_rect(box):
             left=1-box.x2 if self.mirrored else box.x1
@@ -196,8 +203,8 @@ class CameraPanel(QWidget):
         self.settings_scroll.setWidget(settings_body)
         group=QGroupBox('提醒设置');form=QFormLayout(group);form.setSpacing(10)
         group.setStyleSheet('''
-            QSpinBox,QDoubleSpinBox { background:white; border:1px solid #DCE4DD;
-                border-radius:8px; padding:0 31px 0 9px; min-height:36px; }
+            QSpinBox,QDoubleSpinBox { background:#FFFFFF; border:1px solid #DDD6C5;
+                border-radius:9px; padding:0 31px 0 9px; min-height:36px; }
             QSpinBox QLineEdit,QDoubleSpinBox QLineEdit {
                 border:0; padding:0; min-height:0; background:transparent; }
         ''')
@@ -242,16 +249,17 @@ class CameraPanel(QWidget):
         self.update_baseline_label()
         self.diagnostics=QLabel('等待识别结果。');self.diagnostics.setWordWrap(True)
         self.diagnostics.setTextFormat(Qt.TextFormat.PlainText)
-        self.diagnostics.setStyleSheet('background:#EEF2EB;border-radius:6px;padding:6px;color:#3B5148;')
+        self.diagnostics.setObjectName('statusBox')
         preview_col.insertWidget(3,self.diagnostics)
         self.snooze=QPushButton('暂停提醒 10 分钟');self.snooze.clicked.connect(self.toggle_snooze);side.addWidget(self.snooze)
         self.pause_status=QLabel('');self.pause_status.setWordWrap(True);self.pause_status.setObjectName('muted');side.addWidget(self.pause_status)
-        self._control_timer=QTimer(self);self._control_timer.timeout.connect(self.update_reminder_controls);self._control_timer.start(1000)
+        self._control_timer=QTimer(self);self._control_timer.timeout.connect(self.update_reminder_controls)
+        self._control_timer.setInterval(1000)
         hint=QLabel('侧置摄像头：按平常学习姿势做①，再做②；移动镜头后请重新校准。接近完全侧脸或眉眼被挡时显示无法判断。\n\n低头不等于分心。纸质 / 混合模式延后姿势关怀；手机关联也不能判断用途。\n\n暂停提醒仍可记录行为摘要；取消记录可停止保存。额外人脸未确认时不作个人行为判断。')
         hint.setWordWrap(True);hint.setObjectName('muted');side.addWidget(hint);side.addStretch()
         columns.addWidget(self.settings_scroll);outer.addLayout(columns,1)
         self.notice=QLabel('等待开启。你可以随时关闭摄像头或暂停提醒。');self.notice.setWordWrap(True)
-        self.notice.setStyleSheet('background:#FFF2CD;border-radius:8px;padding:10px;color:#71501D;')
+        self.notice.setObjectName('warmPill')
         outer.addWidget(self.notice)
         for control in (self.phone,self.care,self.head,self.confused,self.distracted,self.focus_only,self.record):control.toggled.connect(self.save_settings)
         self.learning_mode.currentIndexChanged.connect(self.save_settings)
@@ -290,8 +298,7 @@ class CameraPanel(QWidget):
             self.controller.start(device['index'],device['backend'],**options)
 
     def model_options(self):
-        profile = self.settings.model_profile
-        return {} if profile == DEFAULT_VISION_PROFILE else {'model_profile': profile}
+        return {'model_profile': self.settings.model_profile}
 
     def open_video(self):
         if self.controller.active:return
@@ -300,7 +307,7 @@ class CameraPanel(QWidget):
             self._video_mode=True;self.policy.reset_evidence();self.controller.start(path,**self.model_options())
 
     def on_state(self,state,text):
-        active=state in {'starting','previewing','running','stopping'}
+        active=self.controller.active or state in {'starting','previewing','running','stopping'}
         self.status.setText(text)
         self.start.setText('关闭视频' if self._video_mode and active else '关闭摄像头' if active else '开启摄像头')
         self.start.setEnabled(state!='stopping' and (active or self.devices.currentData() is not None))
@@ -460,6 +467,9 @@ class CameraPanel(QWidget):
                     s.neutral_head_pitch=calibration.median_head_pitch() if o.head_model_enabled else None
                     s.neutral_roll=calibration.median_feature('roll')
                     s.neutral_geometry=calibration.median_feature('brow_geometry')
+                    s.neutral_shoulder_y=calibration.median_shoulder_y()
+                    s.neutral_shoulder_width=calibration.median_shoulder_width()
+                    s.neutral_face_width=calibration.median_face_width()
                     s.frown_baseline=None;s.frown_geometry=None
                     self.calibrate_frown.setEnabled(True)
                     self.notice.setText('学习姿态与自然表情校准完成。可继续②皱眉动作校准；当前阈值保持不变。')
@@ -577,8 +587,8 @@ class CameraPanel(QWidget):
             if phone:
                 if not o.phone_fresh:return '手机结果未就绪或过期'
                 if not o.phones:return '未识别到手机'
-                if not o.hands:return '已识别手机，未检测到手部'
-                if not o.phone_near_hand:return '已识别手机，手部关联不满足'
+                if not o.phone_near_hand:
+                    return '已识别手机，未检测到手部或手腕关联' if not o.hands else '已识别手机，手部关联不满足'
                 progress=f'{self.policy.phone_duration:.1f} / {s.phone_seconds} 秒'
             else:
                 if not o.brow_reliable:return feature.quality_reason if feature is not None and feature.quality_reason else '等待主用户的可靠眉部特征'
@@ -588,7 +598,8 @@ class CameraPanel(QWidget):
             if cooldown>0:return f'冷却剩余 {cooldown:.0f} 秒；累计 {progress}'
             return '持续累计 '+progress
         down=head_down(o,s)
-        head_reason='请先校准学习姿态' if s.neutral_pitch is None else '头部姿态无法判断' if down is None else '持续低头（不等于分心）' if down else '相对学习姿态正常'
+        head_uncalibrated=(s.neutral_head_pitch is None) if o.head_model_enabled else (s.neutral_pitch is None)
+        head_reason='请先校准学习姿态' if head_uncalibrated else '头部姿态无法判断' if down is None else '持续低头（不等于分心）' if down else '相对学习姿态正常'
         presence={'present':'在位','away':'离位','unknown':'无法判断'}[self.behaviors.state]
         cues=self.visual_cues.latest
         extra_cues=[]
@@ -597,9 +608,21 @@ class CameraPanel(QWidget):
         if cues.yaw_switches_30s>=2:extra_cues.append(f'近期张望 {cues.yaw_switches_30s}次')
         if cues.perclos_30s>=.2:extra_cues.append(f'闭眼占比 {cues.perclos_30s:.0%}')
         elif cues.yawn_count_120s>=1:extra_cues.append(f'哈欠 {cues.yawn_count_120s}次')
+        if cues.slouch_seconds>=3.:extra_cues.append(f'趴桌/下沉 {cues.slouch_seconds:.0f}s')
+        if cues.too_close_seconds>=5.:extra_cues.append(f'离屏较近 {cues.too_close_seconds:.0f}s')
         cue_line='\n细粒度线索：'+(' · '.join(extra_cues) if extra_cues else f'微表情 {cues.expression_score:.2f}（平稳）')
         self.diagnostics.setText(f'手机提醒：{reason("phone")}\n眉部关怀：{reason("care")}\n头部：{head_reason}\n工位：{presence} · {self.behaviors.reason}{cue_line}')
 
+    def showEvent(self,event):
+        super().showEvent(event)
+        self.update_reminder_controls()
+        if not self._control_timer.isActive():self._control_timer.start()
+
+    def hideEvent(self,event):
+        self._control_timer.stop()
+        super().hideEvent(event)
+
     def closeEvent(self,event):
+        self._control_timer.stop()
         self.controller.stop();self.preview.clear();self.calibration=None
         self.hide();event.ignore()

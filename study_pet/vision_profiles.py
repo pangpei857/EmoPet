@@ -11,13 +11,12 @@ class VisionProfile:
     head_model: str | None = None
 
 
-DEFAULT_VISION_PROFILE = 'yolov8s'
+DEFAULT_VISION_PROFILE = 'yolo26_rtmpose'
 VISION_PROFILES = {
-    DEFAULT_VISION_PROFILE: VisionProfile('YOLOv8s（原版）', 'phone_yolov8s.onnx'),
-    'yolo26_mediapipe': VisionProfile('YOLO26s + MediaPipe Pose', 'phone_yolo26s.onnx', 'mediapipe', slice_phones=True),
-    'yolo26_rtmpose': VisionProfile('YOLO26s + RTMPose-s', 'phone_yolo26s.onnx', 'rtmpose', slice_phones=True),
-    'yolo26_rtmpose_semiuhpe': VisionProfile('YOLO26s + RTMPose-s + SemiUHPE',
+    DEFAULT_VISION_PROFILE: VisionProfile('YOLO26s + RTMPose-s（推荐）', 'phone_yolo26s.onnx', 'rtmpose', slice_phones=True),
+    'yolo26_rtmpose_semiuhpe': VisionProfile('YOLO26s + RTMPose-s + SemiUHPE（大侧角）',
         'phone_yolo26s.onnx', 'rtmpose', slice_phones=True, head_model='semiuhpe'),
+    'yolov8s': VisionProfile('YOLOv8s（轻量兼容）', 'phone_yolov8s.onnx'),
 }
 
 # Both body models are displayed in COCO-17 order. This threshold only controls

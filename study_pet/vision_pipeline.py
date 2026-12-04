@@ -5,9 +5,72 @@ import threading
 import time
 
 from .face_tracking import PrimaryFaceTracker
+from .perception import Box
 
 
 OBJECT_INTERVAL_SECONDS = 1 / 3
+
+
+def _box_iou(a, b):
+    ix1, iy1 = max(a.x1, b.x1), max(a.y1, b.y1)
+    ix2, iy2 = min(a.x2, b.x2), min(a.y2, b.y2)
+    inter = max(0., ix2 - ix1) * max(0., iy2 - iy1)
+    if inter <= 0.:
+        return 0.
+    area_a = max(0., a.x2 - a.x1) * max(0., a.y2 - a.y1)
+    area_b = max(0., b.x2 - b.x1) * max(0., b.y2 - b.y1)
+    return inter / max(1e-6, area_a + area_b - inter)
+
+
+class PhoneTemporalSmoother:
+    """Smooth phone boxes across 3 Hz ticks and bridge single-frame detection flicker."""
+
+    MAX_HOLD_SECONDS = 0.55
+
+    def __init__(self):
+        self._tracks = []  # list of {'box': Box, 'hits': int, 'missed': int, 'last_seen': float}
+
+    def update(self, phones, timestamp):
+        matched_tracks = set()
+        next_tracks = []
+        output = []
+        for phone in phones:
+            best_idx = None
+            best_iou = 0.0
+            for idx, track in enumerate(self._tracks):
+                if idx in matched_tracks:
+                    continue
+                iou = _box_iou(phone, track['box'])
+                if iou >= 0.25 and iou > best_iou:
+                    best_iou = iou
+                    best_idx = idx
+            if best_idx is not None:
+                matched_tracks.add(best_idx)
+                prev = self._tracks[best_idx]
+                pb = prev['box']
+                smoothed = Box(
+                    0.7 * phone.x1 + 0.3 * pb.x1,
+                    0.7 * phone.y1 + 0.3 * pb.y1,
+                    0.7 * phone.x2 + 0.3 * pb.x2,
+                    0.7 * phone.y2 + 0.3 * pb.y2,
+                    phone.score,
+                )
+                track = {'box': smoothed, 'hits': min(3, prev['hits'] + 1), 'missed': 0, 'last_seen': timestamp}
+            else:
+                smoothed = phone
+                track = {'box': smoothed, 'hits': 1, 'missed': 0, 'last_seen': timestamp}
+            next_tracks.append(track)
+            output.append(smoothed)
+        # Bridge at most one dropped tick for tracks already seen in >= 2 consecutive frames.
+        for idx, track in enumerate(self._tracks):
+            if idx in matched_tracks:
+                continue
+            if track['hits'] >= 2 and track['missed'] < 1 and 0. <= timestamp - track['last_seen'] <= self.MAX_HOLD_SECONDS:
+                held = Box(track['box'].x1, track['box'].y1, track['box'].x2, track['box'].y2, track['box'].score * 0.9)
+                next_tracks.append({'box': held, 'hits': track['hits'], 'missed': track['missed'] + 1, 'last_seen': track['last_seen']})
+                output.append(held)
+        self._tracks = next_tracks
+        return tuple(output)
 
 
 @dataclass(frozen=True)
@@ -73,7 +136,7 @@ class ParallelAnalysis:
             self.stop.set();self.frames.wake()
 
     def phone_loop(self):
-        sequence=0;rate=RateMeter()
+        sequence=0;rate=RateMeter();smoother=PhoneTemporalSmoother()
         while not self.stop.is_set():
             frame=self.frames.next(sequence,self.stop)
             if frame is None:continue
@@ -84,6 +147,7 @@ class ParallelAnalysis:
                 else:
                     phones,persons=self.phone.detect_objects(frame.image,original_image=frame.original_image)
             else:phones,persons=self.phone.detect(frame.image),None
+            phones = smoother.update(phones, frame.timestamp)
             object_finished = time.monotonic()
             body_points, body_ms = (), 0.
             # Run pose on the exact frame that produced the person crop. A

@@ -6,8 +6,9 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -34,14 +35,34 @@ class MemoryPanel(QWidget):
         super().__init__()
         self.memory = memory
         self.persona = persona
+        self.setObjectName('panel')
         self.setWindowTitle('长期记忆与说话风格')
         self.resize(900, 620)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(12)
 
         if self.persona is not None:
-            box = QGroupBox('猫咪画像与说话方式（实时影响 DeepSeek 回复与桌宠气泡）')
-            form = QFormLayout(box)
+            box = QFrame()
+            box.setObjectName('card')
+            box_layout = QVBoxLayout(box)
+            box_layout.setContentsMargins(18, 14, 18, 14)
+            box_layout.setSpacing(10)
+            head = QHBoxLayout()
+            sec_title = QLabel('猫咪画像与说话方式')
+            sec_title.setObjectName('sectionTitle')
+            head.addWidget(sec_title)
+            sec_sub = QLabel('实时影响 DeepSeek 回复与桌宠气泡')
+            sec_sub.setObjectName('muted')
+            head.addWidget(sec_sub)
+            head.addStretch()
+            box_layout.addLayout(head)
+
+            form = QFormLayout()
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setSpacing(9)
             row1 = QHBoxLayout()
+            row1.setSpacing(8)
             self.name_edit = QLineEdit()
             self.name_edit.setMaxLength(24)
             self.name_edit.setPlaceholderText('怎么称呼你？比如：阿伟')
@@ -79,56 +100,89 @@ class MemoryPanel(QWidget):
             form.addRow('避雷项', self.avoids_edit)
 
             ctrl = QHBoxLayout()
+            ctrl.setSpacing(8)
             self.auto_learn_check = QCheckBox('平时闲聊自动提炼长期记忆与说话风格')
             self.auto_learn_check.toggled.connect(self._toggle_auto_learn)
             ctrl.addWidget(self.auto_learn_check)
             ctrl.addStretch()
             self.save_persona_button = QPushButton('保存画像与风格')
             self.save_persona_button.setObjectName('primary')
+            self.save_persona_button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.save_persona_button.clicked.connect(self.save_persona)
             ctrl.addWidget(self.save_persona_button)
             self.reset_style_button = QPushButton('恢复默认风格')
+            self.reset_style_button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.reset_style_button.clicked.connect(self.reset_style)
             ctrl.addWidget(self.reset_style_button)
             form.addRow('', ctrl)
             self.persona_status = QLabel('')
             self.persona_status.setObjectName('muted')
             form.addRow('', self.persona_status)
+            box_layout.addLayout(form)
             layout.addWidget(box)
 
+        mem_card = QFrame()
+        mem_card.setObjectName('card')
+        mem_layout = QVBoxLayout(mem_card)
+        mem_layout.setContentsMargins(18, 14, 18, 14)
+        mem_layout.setSpacing(10)
+
         top = QHBoxLayout()
+        top.setSpacing(10)
+        mem_heading = QLabel('长期学习记忆')
+        mem_heading.setObjectName('sectionTitle')
+        top.addWidget(mem_heading)
         self.enabled = QCheckBox('启用长期记忆')
         self.enabled.setChecked(memory.enabled)
         self.enabled.toggled.connect(self.toggle_enabled)
         top.addWidget(self.enabled)
+        top.addStretch()
         self.filter = QComboBox()
-        self.filter.addItem('全部', None)
+        self.filter.addItem('全部类型', None)
         for kind, label in KINDS.items():
             self.filter.addItem(label, kind)
         self.filter.currentIndexChanged.connect(self.refresh_data)
         top.addWidget(self.filter)
         refresh = QPushButton('刷新')
+        refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         refresh.clicked.connect(self.refresh_data)
         top.addWidget(refresh)
-        layout.addLayout(top)
+        mem_layout.addLayout(top)
 
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(['类型', '主题', '内容', '状态', '更新时间', '来源'])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(self.table, 1)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.setMinimumHeight(140)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(34)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(0, 86)
+        self.table.setColumnWidth(1, 96)
+        self.table.setColumnWidth(3, 72)
+        self.table.setColumnWidth(4, 134)
+        self.table.setColumnWidth(5, 86)
+        mem_layout.addWidget(self.table, 1)
 
         add = QHBoxLayout()
+        add.setSpacing(8)
         self.new_preference = QLineEdit()
-        self.new_preference.setPlaceholderText('输入你确认的学习偏好')
-        add.addWidget(self.new_preference)
+        self.new_preference.setPlaceholderText('输入你确认的学习偏好，回车或点击添加…')
+        self.new_preference.returnPressed.connect(self.add_preference)
+        add.addWidget(self.new_preference, 1)
         button = QPushButton('新增偏好')
+        button.setObjectName('primary')
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.clicked.connect(self.add_preference)
         add.addWidget(button)
-        layout.addLayout(add)
+        mem_layout.addLayout(add)
 
         actions = QHBoxLayout()
+        actions.setSpacing(8)
         for label, callback in [
             ('编辑所选', self.edit_selected),
             ('标记已解决/完成', self.resolve_selected),
@@ -137,11 +191,15 @@ class MemoryPanel(QWidget):
             ('清空记忆', self.clear_memory),
         ]:
             button = QPushButton(label)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(callback)
             actions.addWidget(button)
-        layout.addLayout(actions)
+        actions.addStretch()
+        mem_layout.addLayout(actions)
+        layout.addWidget(mem_card, 1)
 
         note = QLabel('所有画像与记忆仅保存在本机。聊天时可直接对猫咪说“以后叫我… / 说话简短幽默点”，也可随时在此编辑或清空。')
+        note.setObjectName('muted')
         note.setWordWrap(True)
         layout.addWidget(note)
         self.refresh_data()
@@ -199,21 +257,31 @@ class MemoryPanel(QWidget):
         self.enabled.blockSignals(True)
         self.enabled.setChecked(self.memory.enabled)
         self.enabled.blockSignals(False)
+        status_labels = {'active': '生效中', 'open': '待解决', 'resolved': '已解决', 'done': '已完成'}
+        source_labels = {
+            'user': '手动添加', 'chat': '对话提炼', 'auto_memory': '自动学习',
+            'ai_summary': '学习复盘', 'session_note': '学习自评', 'session': '专注记录',
+            'chat_action': '对话指令',
+        }
         rows = self.memory.items(self.filter.currentData())
         self.table.setRowCount(len(rows))
         for n, row in enumerate(rows):
-            for column, value in enumerate((
+            updated = row['updated_at'][:16].replace('T', ' ')
+            source_text = source_labels.get(row['source'], row['source'])
+            source_tip = row['source'] + (' ' + ', '.join(row['source_ids']) if row['source_ids'] else '')
+            values = (
                 KINDS.get(row['kind'], row['kind']),
                 row['topic'],
                 row['content'],
-                row['status'],
-                row['updated_at'][:19],
-                row['source'] + ' ' + ', '.join(row['source_ids']),
-            )):
+                status_labels.get(row['status'], row['status']),
+                updated,
+                source_text,
+            )
+            for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
                 cell.setData(Qt.ItemDataRole.UserRole, row['id'])
+                cell.setToolTip(source_tip if column == 5 else str(value))
                 self.table.setItem(n, column, cell)
-        self.table.resizeColumnsToContents()
 
     def selected(self):
         row = self.table.currentRow()

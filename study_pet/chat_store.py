@@ -103,5 +103,9 @@ class ChatStore:
         def read(conn):
             row=conn.execute('''SELECT p.turn_id,p.data FROM plans p JOIN turns t ON t.id=p.turn_id
                 WHERE t.conversation_id=? ORDER BY t.created_at DESC,t.rowid DESC LIMIT 1''',(conversation_id,)).fetchone()
-            if row:return row['turn_id'],json.loads(row['data'])
+            if row:
+                try:
+                    return row['turn_id'],json.loads(row['data'])
+                except (TypeError,ValueError):
+                    return None
         return self._run(read)

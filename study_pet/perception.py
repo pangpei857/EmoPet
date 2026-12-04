@@ -198,14 +198,34 @@ class Observation:
 
     @property
     def phone_near_hand(self):
-        # Require several hand landmarks next to a phone; a phone on the desk
-        # alone is insufficient. This is still a spatial heuristic, not proof.
-        if not self.frame_ok or not self.face_fresh or not self.phone_fresh:return False
+        # Primary path: several hand landmarks next to a phone; a phone on the desk
+        # alone is insufficient. Secondary path: when MediaPipe hands are occluded
+        # while holding a phone, use confident COCO wrist keypoints (9/10) plus
+        # downward gaze or direct wrist overlap.
+        if not self.frame_ok or not self.face_fresh or not self.phone_fresh or not self.phones:
+            return False
         for phone in self.phones:
             margin=min(.055,max(.018,(phone.x2-phone.x1)*.2))
             for hand in self.hands:
                 if sum(phone.contains(x,y,margin) for x,y in hand)>=3:
                     return True
+        if len(self.body_points) >= 11:
+            looking_down = self.eyes_down >= 0.35
+            for elbow_idx, wrist_idx in ((7, 9), (8, 10)):
+                wx, wy, wscore = self.body_points[wrist_idx]
+                if wscore < 0.40:
+                    continue
+                points = [(wx, wy)]
+                ex, ey, escore = self.body_points[elbow_idx]
+                if escore >= 0.40:
+                    points.append((wx + 0.25 * (wx - ex), wy + 0.25 * (wy - ey)))
+                for phone in self.phones:
+                    direct_margin = 0.03
+                    if phone.score >= 0.50 and phone.contains(wx, wy, direct_margin):
+                        return True
+                    wrist_margin = min(0.08, max(0.035, (phone.x2 - phone.x1) * 0.35))
+                    if looking_down and any(phone.contains(px, py, wrist_margin) for px, py in points):
+                        return True
         return False
 
     @property
@@ -250,6 +270,9 @@ class VisionSettings:
     neutral_pitch: float | None = None
     neutral_roll: float | None = None
     neutral_head_pitch: float | None = None
+    neutral_shoulder_y: float | None = None
+    neutral_shoulder_width: float | None = None
+    neutral_face_width: float | None = None
     baseline_noise: float = 0.
     head_enabled: bool = True
     head_seconds: int = 30
@@ -273,11 +296,14 @@ class VisionSettings:
         for key,lo,hi in (('brow_threshold',.10,.95),('baseline',0.,1.),('frown_baseline',0.,1.),
             ('neutral_geometry',0.,3.),('frown_geometry',0.,3.),('neutral_yaw',-90.,90.),
             ('neutral_pitch',-90.,90.),('neutral_roll',-90.,90.),
-            ('neutral_head_pitch',-180.,180.),('baseline_noise',0.,1.)):
+            ('neutral_head_pitch',-180.,180.),('neutral_shoulder_y',0.,1.),
+            ('neutral_shoulder_width',.02,1.),('neutral_face_width',.02,1.),('baseline_noise',0.,1.)):
             value=data.get(key)
             if isinstance(value,(int,float)) and math.isfinite(value):setattr(result,key,max(lo,min(hi,float(value))))
         if data.get('learning_mode') in {'computer','paper','mixed'}:result.learning_mode=data['learning_mode']
         model_profile = data.get('model_profile')
+        if model_profile == 'yolo26_mediapipe':
+            model_profile = DEFAULT_VISION_PROFILE
         if isinstance(model_profile, str) and model_profile in VISION_PROFILES:
             result.model_profile = model_profile
         return result
@@ -449,27 +475,42 @@ class BrowCalibration:
     def __init__(self):
         self.samples=[];self.started=None;self.features=[];self.last=None;self.primary=None
         self.head_pitches=[];self.head_timestamp=None
+        self.shoulder_ys=[];self.shoulder_widths=[];self.face_widths=[];self.body_timestamp=None
+
+    def _clear(self):
+        self.samples=[];self.features=[];self.started=None
+        self.head_pitches=[];self.head_timestamp=None
+        self.shoulder_ys=[];self.shoulder_widths=[];self.face_widths=[];self.body_timestamp=None
 
     def add(self,observation):
         if not observation.brow_reliable or not observation.face_fresh:
-            self.samples=[];self.features=[];self.started=None
-            self.head_pitches=[];self.head_timestamp=None
+            self._clear()
             self.last=observation.timestamp;return None
         if self.last is not None and not 0<observation.timestamp-self.last<=.9:
-            self.samples=[];self.features=[];self.started=None
-            self.head_pitches=[];self.head_timestamp=None
+            self._clear()
         if self.primary is not None and observation.primary_id is not None and self.primary!=observation.primary_id:
-            self.samples=[];self.features=[];self.started=None
-            self.head_pitches=[];self.head_timestamp=None
+            self._clear()
         self.primary=observation.primary_id
         self.last=observation.timestamp
         if self.started is None:self.started=observation.timestamp
         self.samples.append(observation.brow_score)
-        if observation.primary_features is not None:self.features.append(observation.primary_features)
+        if observation.primary_features is not None:
+            self.features.append(observation.primary_features)
+            fw = observation.primary_features.box.x2 - observation.primary_features.box.x1
+            if fw >= 0.02:
+                self.face_widths.append(fw)
         if (observation.head_pitch is not None and observation.head_timestamp is not None
                 and observation.head_timestamp!=self.head_timestamp):
             self.head_pitches.append(observation.head_pitch)
             self.head_timestamp=observation.head_timestamp
+        if (len(observation.body_points) > 6
+                and observation.body_points[5][2] >= 0.45 and observation.body_points[6][2] >= 0.45
+                and observation.phone_timestamp != self.body_timestamp):
+            self.shoulder_ys.append((observation.body_points[5][1] + observation.body_points[6][1]) / 2.0)
+            sw = abs(observation.body_points[5][0] - observation.body_points[6][0])
+            if sw >= 0.04:
+                self.shoulder_widths.append(sw)
+            self.body_timestamp = observation.phone_timestamp
         if observation.timestamp-self.started>=3. and len(self.samples)>=8:
             return float(statistics.median(self.samples))
         return None
@@ -480,6 +521,15 @@ class BrowCalibration:
 
     def median_head_pitch(self):
         return float(statistics.median(self.head_pitches)) if len(self.head_pitches)>=3 else None
+
+    def median_shoulder_y(self):
+        return float(statistics.median(self.shoulder_ys)) if len(self.shoulder_ys)>=2 else None
+
+    def median_shoulder_width(self):
+        return float(statistics.median(self.shoulder_widths)) if len(self.shoulder_widths)>=2 else None
+
+    def median_face_width(self):
+        return float(statistics.median(self.face_widths)) if len(self.face_widths)>=5 else None
 
     @property
     def noise(self):

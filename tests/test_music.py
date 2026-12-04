@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from PySide6.QtCore import QEvent,QPointF,Qt
 from PySide6.QtTest import QTest
@@ -9,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from study_pet.music_core import MusicState,MusicVisibility,clean_text,is_qq_music
 from study_pet.music_service import MusicController,_MusicWorker
+from study_pet.music_native import NativeQQMusic, PlayerWindow
 from study_pet.ui import PetWindow,STYLE
 
 APP=QApplication.instance() or QApplication([])
@@ -89,6 +91,41 @@ class Session:
 
 
 class MusicBackendTests(unittest.TestCase):
+    def test_native_detection_without_system_media_session(self):
+        with patch.object(NativeQQMusic,'find_window',return_value=PlayerWindow(123,456,'Song - Artist',789)), \
+                patch.object(NativeQQMusic,'audio_active',return_value=True):
+            native=NativeQQMusic()
+            try:
+                worker=_MusicWorker(lambda state:None,lambda *args:None);worker.native=native
+                worker.manager=SimpleNamespace(get_sessions=lambda:[Session('msedge.exe')])
+                worker.select_session();state=worker.snapshot()
+                self.assertEqual((state.title,state.artist,state.status),('Song','Artist','playing'))
+                self.assertTrue(state.can_toggle)
+                self.assertFalse(state.can_next or state.can_previous)
+                with patch.object(native,'audio_active',return_value=False), patch('study_pet.music_native.time.monotonic',return_value=native.last_sound+3):
+                    self.assertEqual(native.snapshot().status,'paused')
+                with patch.object(native,'find_window',return_value=None):
+                    self.assertFalse(native.snapshot().session_id)
+                qq=Session();worker.bind(qq)
+                self.assertTrue(worker.snapshot().can_toggle)
+            finally:native.close()
+
+    def test_native_command_checks_target_and_observes_playback(self):
+        window = PlayerWindow(123, 456, 'Song - Artist', 789)
+        native = NativeQQMusic()
+        self.addCleanup(native.close)
+        results = []
+        worker = _MusicWorker(lambda state: None, lambda *args: results.append(args))
+        worker.native = native
+        with patch.object(native, 'find_window', return_value=window), \
+                patch.object(native, 'audio_active', side_effect=[False, False, True]), \
+                patch.object(native, 'send_toggle', return_value=True) as send:
+            asyncio.run(worker.execute(1, 'toggle', 'obsolete'))
+            send.assert_not_called()
+            asyncio.run(worker.execute(2, 'toggle', window.token))
+            send.assert_called_once_with(window)
+        self.assertEqual([result[1] for result in results], [False, True])
+
     def test_browser_media_is_never_selected(self):
         qq=Session();browser=Session('msedge.exe')
         worker=_MusicWorker(lambda state:None,lambda *args:None)

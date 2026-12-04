@@ -2,7 +2,7 @@
 from itertools import cycle
 import time
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QCursor, QPainter
+from PySide6.QtGui import QCursor, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 from .cat_animation import animations, draw_cat, draw_idle_return, idle_returns, warm_action
 from .gaze import gaze_direction, smooth_gaze
@@ -14,6 +14,8 @@ ACTION_LABELS = {
     "walk": "走两步", "stretch": "伸懒腰", "groom": "舔爪洗脸",
 }
 AMBIENT_INTERVAL = 60.
+CROSSFADE_SECONDS = 0.16
+FRAME_TICK_MS = 21  # ~48 Hz aligns cleanly with 24 fps sprite sheets for steady frame pacing.
 
 
 class PetCanvas(QWidget):
@@ -30,6 +32,10 @@ class PetCanvas(QWidget):
         self.mood='idle';self.base_mood='idle';self.hovering=False
         self._mood_started=time.monotonic();self._action_until=0.
         self._idle_return=None
+        self._rest_phase=None
+        self._rest_exit=None
+        self._crossfade=None
+        self._blend_a=None;self._blend_b=None
         self._last_frame=self._mood_started;self.gaze=(0.,0.)
         self._ambient_at=self._mood_started+AMBIENT_INTERVAL
         self._ambient_moves=cycle(('stretch','groom'))
@@ -41,18 +47,55 @@ class PetCanvas(QWidget):
         self.setMouseTracking(True);self.setCursor(Qt.CursorShape.OpenHandCursor)
         self._animation=QTimer(self)
         self._animation.setTimerType(Qt.TimerType.PreciseTimer)
-        self._animation.timeout.connect(self.advance);self._animation.start(33)
+        self._animation.timeout.connect(self.advance);self._animation.start(FRAME_TICK_MS)
+
+    def _has_clip(self, name):
+        return name in animations()
+
+    def _active_clip(self, now):
+        if self._rest_exit is not None and self._has_clip('rest_exit'):
+            started, _ = self._rest_exit
+            return 'rest_exit', max(0., now - started), False
+        if self.mood == 'rest' and self._rest_phase == 'enter' and self._has_clip('rest_enter'):
+            return 'rest_enter', max(0., now - self._mood_started), False
+        return self.mood, max(0., now - self._mood_started), self.hovering
+
+    def _capture_outgoing(self, now):
+        if self._idle_return is not None:
+            transition, started = self._idle_return
+            return ('return', transition, max(0., now - started))
+        clip, sec, hover = self._active_clip(now)
+        return ('cat', clip, sec, self.gaze, hover)
 
     def set_action(self, mood, milliseconds=None):
         if mood not in ACTION_LABELS:
             raise ValueError(f'Unknown action {mood}')
-        animation = animations()[mood]
-        duration = animation.milliseconds if milliseconds is None else milliseconds
-        if duration and not animation.loop:
-            duration = min(duration, animation.milliseconds)
+        clips = animations()
+        animation = clips[mood]
         warm_action(mood)
         now = time.monotonic()
+        entering_rest = mood == 'rest' and self._has_clip('rest_enter') and self.mood != 'rest'
+        if milliseconds is None:
+            duration = animation.milliseconds
+            if entering_rest:
+                duration += clips['rest_enter'].milliseconds
+        else:
+            duration = milliseconds
+            if duration and not animation.loop:
+                duration = min(duration, animation.milliseconds)
+        if self.isVisible() and (self.mood != mood or self._idle_return is not None or self._rest_exit is not None):
+            self._crossfade = (self._capture_outgoing(now), now, CROSSFADE_SECONDS)
+        else:
+            self._crossfade = None
         self._idle_return = None
+        self._rest_exit = None
+        if mood == 'rest':
+            if entering_rest:
+                self._rest_phase = 'enter'
+            elif self._rest_phase is None:
+                self._rest_phase = 'loop'
+        else:
+            self._rest_phase = None
         self.mood = mood
         self._mood_started = now
         self._action_until = now + duration / 1000 if duration else float('inf')
@@ -64,15 +107,38 @@ class PetCanvas(QWidget):
         self._action_until = 0.
         if self.mood != self.base_mood:
             now = time.monotonic()
-            old = animations()[self.mood]
+            clips = animations()
+            old = clips[self.mood]
             elapsed = now - self._mood_started
-            transition = idle_returns().get(self.mood) if self.base_mood == 'idle' and self.isVisible() else None
+            outgoing = self._capture_outgoing(now) if self.isVisible() else None
+            was_sleeping = self.mood == 'rest' and self._rest_phase == 'loop'
             self._idle_return = None
+            self._rest_exit = None
+            self._crossfade = None
             self._mood_started = now
+            if was_sleeping and self.base_mood == 'idle' and self._has_clip('rest_exit') and self.isVisible():
+                self._rest_phase = None
+                self._rest_exit = (now, clips['rest_exit'].milliseconds / 1000)
+                if outgoing is not None:
+                    self._crossfade = (outgoing, now, 0.12)
+                self.mood = 'idle'
+                self.update()
+                return
+            if self.base_mood == 'rest' and self._has_clip('rest_enter'):
+                self._rest_phase = 'enter'
+                if outgoing is not None:
+                    self._crossfade = (outgoing, now, CROSSFADE_SECONDS)
+                self.mood = 'rest'
+                self.update()
+                return
+            self._rest_phase = 'loop' if self.base_mood == 'rest' else None
+            transition = idle_returns().get(self.mood) if self.base_mood == 'idle' and self.isVisible() else None
             if transition and elapsed >= (old.frames - 1) / old.fps:
                 self._idle_return = (transition, now)
-                idle_offset = transition.idle_frame / animations()['idle'].fps
+                idle_offset = transition.idle_frame / clips['idle'].fps
                 self._mood_started += transition.duration - idle_offset
+            elif outgoing is not None:
+                self._crossfade = (outgoing, now, CROSSFADE_SECONDS)
             self.mood = self.base_mood
             self.update()
 
@@ -85,17 +151,87 @@ class PetCanvas(QWidget):
         now=time.monotonic()
         if self._action_until and now >= self._action_until:
             self.clear_action()
+        if self.mood == 'rest' and self._rest_phase == 'enter' and self._has_clip('rest_enter'):
+            enter_dur = animations()['rest_enter'].milliseconds / 1000
+            if now - self._mood_started >= enter_dur:
+                if self.isVisible():
+                    self._crossfade = (self._capture_outgoing(now), now, 0.10)
+                self._rest_phase = 'loop'
+                self._mood_started = now
+        if self._rest_exit is not None:
+            exit_started, exit_dur = self._rest_exit
+            if now - exit_started >= exit_dur:
+                outgoing = self._capture_outgoing(now) if self.isVisible() else None
+                self._rest_exit = None
+                transition = idle_returns().get('rest_exit') if self.mood == 'idle' and self.isVisible() else None
+                if transition is not None:
+                    self._idle_return = (transition, now)
+                    idle_offset = transition.idle_frame / animations()['idle'].fps
+                    self._mood_started = now + transition.duration - idle_offset
+                else:
+                    self._mood_started = now
+                    if outgoing is not None:
+                        self._crossfade = (outgoing, now, CROSSFADE_SECONDS)
         if self._idle_return:
             transition, started = self._idle_return
             if now - started >= transition.duration:
                 self._idle_return = None
+        if self._crossfade:
+            _, started, duration = self._crossfade
+            if now - started >= duration:
+                self._crossfade = None
         if (self.ambient_enabled and self.mood == 'idle' and not self._action_until
-                and now >= self._ambient_at and self._origin is None and not self.hovering):
+                and self._rest_exit is None and now >= self._ambient_at
+                and self._origin is None and not self.hovering):
             self.set_action(next(self._ambient_moves))
         cursor=self.canonical(self.mapFromGlobal(QCursor.pos()))
         target=gaze_direction(cursor.x(),cursor.y())
         self.gaze=smooth_gaze(self.gaze,target,now-self._last_frame)
         self._last_frame=now;self.update()
+
+    def _draw_crossfade(self, painter, bounds, outgoing, now, progress):
+        """Exact premultiplied RGBA linear blend (1 - s) * A + s * B without alpha dip."""
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pw = max(1, int(round(bounds.width() * dpr)))
+        ph = max(1, int(round(bounds.height() * dpr)))
+        if self._blend_a is None or self._blend_a.width() != pw or self._blend_a.height() != ph:
+            self._blend_a = QImage(pw, ph, QImage.Format.Format_ARGB32_Premultiplied)
+            self._blend_b = QImage(pw, ph, QImage.Format.Format_ARGB32_Premultiplied)
+        self._blend_a.setDevicePixelRatio(dpr)
+        self._blend_b.setDevicePixelRatio(dpr)
+        s = progress * progress * (3.0 - 2.0 * progress)
+
+        # Pass 1: render outgoing pose cleanly into scratch buffer B, then scale by (1 - s) into A.
+        self._blend_b.fill(Qt.GlobalColor.transparent)
+        pb = QPainter(self._blend_b)
+        if outgoing[0] == 'return':
+            _, transition, elapsed = outgoing
+            if not draw_idle_return(pb, bounds, transition, elapsed):
+                draw_cat(pb, bounds, 0., 'idle', self.gaze, self.hovering)
+        else:
+            _, old_mood, old_sec, old_gaze, old_hover = outgoing
+            draw_cat(pb, bounds, old_sec, old_mood, old_gaze, old_hover)
+        pb.end()
+
+        self._blend_a.fill(Qt.GlobalColor.transparent)
+        pa = QPainter(self._blend_a)
+        pa.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        pa.setOpacity(1.0 - s)
+        pa.drawImage(QPointF(0, 0), self._blend_b)
+
+        # Pass 2: render incoming pose cleanly into scratch buffer B, then add s * B into A.
+        self._blend_b.fill(Qt.GlobalColor.transparent)
+        pb = QPainter(self._blend_b)
+        in_clip, in_sec, in_hover = self._active_clip(now)
+        draw_cat(pb, bounds, in_sec, in_clip, self.gaze, in_hover)
+        pb.end()
+
+        pa.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        pa.setOpacity(s)
+        pa.drawImage(QPointF(0, 0), self._blend_b)
+        pa.end()
+
+        painter.drawImage(QPointF(0, 0), self._blend_a)
 
     def paintEvent(self,event):
         p=QPainter(self)
@@ -106,7 +242,16 @@ class PetCanvas(QWidget):
             elapsed = now - started
             if elapsed < transition.duration and draw_idle_return(p, bounds, transition, elapsed):
                 return
-        draw_cat(p,bounds,now-self._mood_started,self.mood,self.gaze,self.hovering)
+        if self._crossfade:
+            outgoing, started, duration = self._crossfade
+            elapsed = now - started
+            if 0. <= elapsed < duration:
+                raw_t = 0.20 + 0.80 * (elapsed / duration)
+                self._draw_crossfade(p, bounds, outgoing, now, raw_t)
+                return
+            self._crossfade = None
+        clip, sec, hover = self._active_clip(now)
+        draw_cat(p,bounds,sec,clip,self.gaze,hover)
 
     def enterEvent(self,event):self.hovering=True;self.update()
     def leaveEvent(self,event):self.hovering=False;self.update()
@@ -178,8 +323,8 @@ class PetCanvas(QWidget):
         event.accept()
 
     def hideEvent(self,event):
-        self._animation.stop();self._idle_return=None;self.cancel_pointer()
+        self._animation.stop();self._idle_return=None;self._rest_exit=None;self._crossfade=None;self.cancel_pointer()
     def showEvent(self,event):
         self._last_frame=time.monotonic()
         self._ambient_at=self._last_frame+AMBIENT_INTERVAL
-        self._animation.start(33)
+        self._animation.start(FRAME_TICK_MS)

@@ -5,7 +5,7 @@ import unittest
 
 from PySide6.QtCore import QEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton
 
 from study_pet.chat_core import build_messages,explicit_reminder_request,parse_actions,validate_action
 from study_pet.chat_ui import ChatPanel
@@ -173,11 +173,24 @@ class ScheduleIntegrationTests(unittest.TestCase):
         self.assertEqual(self.c.panel.sections.currentIndex(),2)
         panel.kind.setCurrentIndex(1);panel.title_edit.setText('组会');panel.timed.setChecked(True)
         panel.when.setDateTime(datetime(2026,12,3,10,15))
-        panel.add_item();self.assertEqual(panel.table.rowCount(),1)
-        key=panel.table.item(0,0).data(256)
-        panel.table.selectRow(0);panel.toggle_complete();self.assertEqual(self.c.schedule.item(key)['status'],'done')
-        panel.filter.setCurrentIndex(4);panel.table.selectRow(0)
-        panel.toggle_complete();self.assertEqual(self.c.schedule.item(key)['status'],'open')
+        panel.add_item()
+        key = self.c.schedule.items(status='open')[0]['id']
+        def current_check():
+            APP.processEvents()
+            return next(c for c in panel.checklist.findChildren(QCheckBox) if c.isVisibleTo(panel.checklist))
+        current_check().click()
+        self.assertEqual(self.c.schedule.item(key)['status'], 'done')
+        self.assertTrue(current_check().isChecked())
+        header = next(b for b in panel.checklist.findChildren(QPushButton, 'section') if b.isVisibleTo(panel.checklist))
+        header.click()
+        self.assertFalse(any(c.isVisibleTo(panel.checklist) for c in panel.checklist.findChildren(QCheckBox)))
+        panel.refresh_data()
+        APP.processEvents()
+        header = next(b for b in panel.checklist.findChildren(QPushButton, 'section') if b.isVisibleTo(panel.checklist))
+        header.click()
+        panel.filter.setCurrentIndex(panel.filter.findData('done'))
+        current_check().click()
+        self.assertEqual(self.c.schedule.item(key)['status'], 'open')
         panel.filter.setCurrentIndex(0)
         for scale in (70,100,160):
             self.c.pet.set_scale(scale)
@@ -187,10 +200,9 @@ class ScheduleIntegrationTests(unittest.TestCase):
             for name in ('schedule_done','schedule_snooze','schedule_focus','schedule_ack'):
                 button=b.action_buttons[name]
                 self.assertLessEqual(button.fontMetrics().horizontalAdvance(button.text()),button.width()-4)
-        panel.table.selectRow(0)
         from unittest.mock import patch
         from PySide6.QtWidgets import QMessageBox
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):panel.delete_selected()
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):panel.delete_item(key, '组会')
         self.assertIsNone(self.c.schedule.item(key))
 
     def test_focus_ack_and_ambiguous_completion(self):

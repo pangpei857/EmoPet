@@ -93,5 +93,11 @@ class MusicCard(QWidget):
 
     def paintEvent(self,event):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor('#DEC889'),1));p.setBrush(QColor(255,250,232,240))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(.7,.7,-.7,-.7),15*self.factor,15*self.factor)
+        rect = QRectF(self.rect()).adjusted(2, 1.5, -2, -2.5)
+        r = 16 * self.factor
+        p.setPen(QPen(QColor(92, 65, 22, 20), 3.5))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(rect.translated(0, 1.0), r, r)
+        p.setPen(QPen(QColor('#E2CC8F'), 1.2))
+        p.setBrush(QColor(255, 253, 245, 245))
+        p.drawRoundedRect(rect, r, r)

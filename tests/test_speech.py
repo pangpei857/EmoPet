@@ -54,6 +54,18 @@ class LocalSpeechTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(states, ["starting", "listening", "finishing", "idle"])
 
+    def test_stop_waits_for_final_text_even_without_partial_transcript(self):
+        encoded = base64.b64encode('最后一句'.encode()).decode()
+        script = f"import sys\nprint('READY',flush=True)\nsys.stdin.read()\nprint('TEXT {encoded}',flush=True)"
+        results = []
+        self.speech.recognized.connect(results.append)
+        with patch.object(self.speech, '_command', return_value=child(script)):
+            self.speech.start_recognition()
+            wait_until(lambda: self.speech.state == 'listening')
+            self.speech.stop_recognition()
+            wait_until(lambda: not self.speech.busy)
+        self.assertEqual(results, ['最后一句'])
+
     def test_synthesis_receives_runtime_payload_over_stdin(self):
         text = '书名《红楼梦》，引号 " 和反斜杠 \\ 均为朗读文本。'
         script = ("import base64, sys\n"

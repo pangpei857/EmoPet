@@ -1,17 +1,15 @@
 """Lightweight floating quick-chat and quick-todo popups anchored beside the desktop pet."""
-from datetime import datetime, timedelta
+
 
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
-    QScrollArea,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -20,91 +18,112 @@ from PySide6.QtWidgets import (
 from .cat_animation import pet_icon
 from .chat_core import MAX_INPUT, action_label
 from .chat_ui import ChatComposer
-from .history import LOCAL_ZONE
+from .todo_list import TodoList
 
 
 _CARD_STYLE = """
 QFrame#quickCard {
-    background: #FBF9F0;
-    border: 1.5px solid #DCC48C;
-    border-radius: 14px;
+    background: #FAF6EC;
+    border: 1.5px solid #DECAA0;
+    border-radius: 16px;
 }
 QLabel#quickTitle {
     font-size: 14px;
     font-weight: 700;
-    color: #6B4D1C;
+    color: #563D14;
     background: transparent;
 }
 QLabel#quickCount {
-    background: #FFF0B9;
-    color: #795619;
+    background: #FCEBBE;
+    color: #6B4B14;
     border-radius: 9px;
-    padding: 1px 7px;
+    padding: 1px 8px;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 700;
 }
 QLabel#quickHint {
-    color: #7A8580;
-    font-size: 11px;
+    color: #77756B;
+    font-size: 11.5px;
     background: transparent;
 }
 QFrame#quickBanner {
-    background: #FFF6D6;
-    border: 1px solid #E6CF95;
-    border-radius: 8px;
+    background: #FDF3D4;
+    border: 1px solid #E7D29A;
+    border-radius: 10px;
 }
 QFrame#todoRow {
     background: #FFFFFF;
-    border: 1px solid #E6E8DE;
-    border-radius: 9px;
+    border: 1px solid #E8E1D1;
+    border-radius: 10px;
 }
 QFrame#todoRow:hover {
-    border-color: #C9B277;
-    background: #FFFDF7;
+    border-color: #D4BA7B;
+    background: #FFFDF8;
 }
 QPushButton#quickIconBtn {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 7px;
-    padding: 3px 7px;
-    color: #6E6248;
+    border-radius: 8px;
+    padding: 4px 8px;
+    color: #6D5E43;
     font-size: 12px;
+    font-weight: 500;
 }
 QPushButton#quickIconBtn:hover {
-    background: #F3EAD2;
+    background: #F1E7CF;
     border-color: #DFCFA6;
-    color: #4E3914;
+    color: #4A3410;
 }
 QPushButton#quickChip {
-    background: #F7EAC6;
-    color: #665128;
-    border: 1px solid #DCC48C;
-    border-radius: 7px;
-    padding: 4px 8px;
+    background: #FBF0CE;
+    color: #5E4519;
+    border: 1px solid #E2CA88;
+    border-radius: 8px;
+    padding: 4px 9px;
     font-size: 12px;
+    font-weight: 500;
 }
 QPushButton#quickChip:hover {
-    background: #FFE19A;
+    background: #FCE39A;
+    border-color: #D6B152;
 }
 QPushButton#quickChip:disabled {
-    background: #EFEFE8;
-    color: #9FA6A0;
-    border-color: #DCDFD8;
+    background: #EFECE2;
+    color: #9E9B91;
+    border-color: #DFDCD2;
 }
 QTextBrowser#quickTranscript {
     background: #FFFFFF;
-    border: 1px solid #E4E7DC;
-    border-radius: 10px;
-    padding: 4px;
+    border: 1px solid #E7DFCE;
+    border-radius: 12px;
+    padding: 6px;
 }
 QPlainTextEdit#quickComposer {
     background: #FFFFFF;
-    border: 1px solid #DCE4DD;
+    border: 1px solid #DDD6C5;
     border-radius: 10px;
-    padding: 6px 8px;
+    padding: 7px 9px;
 }
 QPlainTextEdit#quickComposer:focus {
-    border-color: #50957D;
+    border-color: #4E8B73;
+}
+QScrollBar:vertical {
+    background: transparent;
+    width: 7px;
+    margin: 4px 1px;
+}
+QScrollBar::handle:vertical {
+    background: #D9D1C0;
+    border-radius: 3px;
+    min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #BFB59F;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    height: 0;
+    background: transparent;
 }
 """
 
@@ -155,6 +174,11 @@ class _FloatingCard(QWidget):
 
     def position_near(self, pet):
         screen = pet.screen() or QApplication.primaryScreen()
+        if screen is None:
+            screens = QApplication.screens()
+            screen = screens[0] if screens else None
+        if screen is None:
+            return
         area = screen.availableGeometry()
         gap = 12
         left_x = pet.x() - self.width() - gap
@@ -185,6 +209,10 @@ class _FloatingCard(QWidget):
             delta = event.globalPosition().toPoint() - self._drag_origin
             target = self._window_origin + delta
             screen = QApplication.screenAt(target + QPoint(self.width() // 2, self.height() // 2)) or QApplication.primaryScreen()
+            if screen is None:
+                self.move(target)
+                event.accept()
+                return
             area = screen.availableGeometry()
             x = max(area.left(), min(target.x(), max(area.left(), area.right() - self.width() + 1)))
             y = max(area.top(), min(target.y(), max(area.top(), area.bottom() - self.height() + 1)))
@@ -301,7 +329,15 @@ class QuickChatPopup(_FloatingCard):
         self._ctrl_send.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._ctrl_send.activated.connect(self.submit)
 
-        self.chat_panel.state_changed.connect(self.sync_from_panel)
+        self.chat_panel.state_changed.connect(self._on_panel_state_changed)
+        self.sync_from_panel()
+
+    def _on_panel_state_changed(self):
+        if self.isVisible():
+            self.sync_from_panel()
+
+    def showEvent(self, event):
+        super().showEvent(event)
         self.sync_from_panel()
 
     def _new_conversation(self):
@@ -476,18 +512,11 @@ class QuickTodoPopup(_FloatingCard):
         add_row.addWidget(self.add_button)
         self.body.addLayout(add_row)
 
-        self.scroll = QScrollArea(self.card)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet('QScrollArea{background:transparent;border:0;}')
-        self.list_host = QWidget()
-        self.list_host.setStyleSheet('background:transparent;')
-        self.list_layout = QVBoxLayout(self.list_host)
-        self.list_layout.setContentsMargins(0, 0, 2, 0)
-        self.list_layout.setSpacing(6)
-        self.scroll.setWidget(self.list_host)
-        self.body.addWidget(self.scroll, 1)
+        self.checklist = TodoList(compact=True)
+        self.checklist.toggle_requested.connect(self._toggle_item)
+        self.checklist.focus_requested.connect(lambda title: self.focus_requested.emit(title, 25))
+        self.checklist.delete_requested.connect(self._delete_item)
+        self.body.addWidget(self.checklist, 1)
 
         self.status_label = QLabel('')
         self.status_label.setObjectName('quickHint')
@@ -500,24 +529,6 @@ class QuickTodoPopup(_FloatingCard):
     def _open_full(self):
         self.hide()
         self.open_full_requested.emit()
-
-    def _format_when(self, item):
-        raw = item.get('start_at') or item.get('due_at')
-        repeat_tag = {'daily': ' · 每天', 'weekly': ' · 每周'}.get(item.get('repeat_rule', 'none'), '')
-        if not raw:
-            return '待办' + repeat_tag
-        now = self.clock().astimezone(LOCAL_ZONE)
-        when = datetime.fromisoformat(raw).astimezone(LOCAL_ZONE)
-        today = now.date()
-        if when.date() == today:
-            day_str = '今天 ' + when.strftime('%H:%M')
-        elif when.date() == today + timedelta(days=1):
-            day_str = '明天 ' + when.strftime('%H:%M')
-        else:
-            day_str = when.strftime('%m-%d %H:%M')
-        prefix = '已过 ' if when < now else ''
-        kind = '日程 · ' if item.get('kind') == 'event' else '截止 · '
-        return f'{prefix}{kind}{day_str}{repeat_tag}'
 
     def add_item(self):
         title = ' '.join(self.input.text().split())
@@ -534,6 +545,17 @@ class QuickTodoPopup(_FloatingCard):
         self.refresh_data()
         self.item_changed.emit('add', title)
         return True
+
+    def _toggle_item(self, item_id, title, checked):
+        if checked:
+            self._complete_item(item_id, title)
+        elif self.schedule.reopen(item_id):
+            self.status_label.setText('已恢复：' + title)
+            self.status_label.show()
+            self.refresh_data()
+            self.item_changed.emit('reopen', title)
+        else:
+            self.refresh_data()
 
     def _complete_item(self, item_id, title):
         next_id = self.schedule.complete(item_id)
@@ -552,66 +574,6 @@ class QuickTodoPopup(_FloatingCard):
             self.item_changed.emit('delete', title)
 
     def refresh_data(self):
-        while self.list_layout.count():
-            child = self.list_layout.takeAt(0)
-            widget = child.widget()
-            if widget is not None:
-                widget.deleteLater()
-
-        rows = self.schedule.items(status='open', limit=50)
-        self.count_label.setText(str(len(rows)))
-
-        if not rows:
-            empty = QLabel('当前没有未完成的待办。\n在上方输入，或直接跟猫咪说“明天几点提醒我…”。')
-            empty.setObjectName('quickHint')
-            empty.setWordWrap(True)
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setContentsMargins(12, 28, 12, 28)
-            self.list_layout.addWidget(empty)
-            self.list_layout.addStretch()
-            return
-
-        for row in rows:
-            card = QFrame(self.list_host)
-            card.setObjectName('todoRow')
-            row_layout = QHBoxLayout(card)
-            row_layout.setContentsMargins(8, 6, 8, 6)
-            row_layout.setSpacing(6)
-
-            check = QCheckBox()
-            check.setToolTip('标记完成')
-            check.clicked.connect(
-                lambda checked=False, iid=row['id'], t=row['title']: self._complete_item(iid, t)
-            )
-            row_layout.addWidget(check)
-
-            text_col = QVBoxLayout()
-            text_col.setContentsMargins(0, 0, 0, 0)
-            text_col.setSpacing(1)
-            title_lbl = QLabel(row['title'])
-            title_lbl.setWordWrap(True)
-            title_lbl.setTextFormat(Qt.TextFormat.PlainText)
-            meta_lbl = QLabel(self._format_when(row))
-            meta_lbl.setObjectName('quickHint')
-            text_col.addWidget(title_lbl)
-            text_col.addWidget(meta_lbl)
-            row_layout.addLayout(text_col, 1)
-
-            focus_btn = QPushButton('专注')
-            focus_btn.setObjectName('quickIconBtn')
-            focus_btn.setToolTip('以这项任务开始专注')
-            focus_btn.clicked.connect(
-                lambda checked=False, t=row['title']: self.focus_requested.emit(t, 25)
-            )
-            row_layout.addWidget(focus_btn)
-
-            del_btn = QPushButton('×')
-            del_btn.setObjectName('quickIconBtn')
-            del_btn.setToolTip('删除')
-            del_btn.clicked.connect(
-                lambda checked=False, iid=row['id'], t=row['title']: self._delete_item(iid, t)
-            )
-            row_layout.addWidget(del_btn)
-
-            self.list_layout.addWidget(card)
-        self.list_layout.addStretch()
+        rows = self.schedule.checklist_items()
+        self.count_label.setText(str(sum(row['status'] == 'open' for row in rows)))
+        self.checklist.set_items(rows, self.clock())

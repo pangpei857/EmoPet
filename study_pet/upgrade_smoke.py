@@ -13,15 +13,20 @@ def run(c,preview=None):
     from PySide6.QtTest import QTest
     import numpy as np
     import sounddevice
-    from .audio_sensing import YAMNet
+    from .audio_sensing import LiveSighDetector
     from .focus import Status
     from .history import utc_now,stamp,local_day
     from .perception import FeedbackEvent
     assert sounddevice.InputStream
-    audio_model=YAMNet()
+    detector=LiveSighDetector()
     try:
-        assert audio_model.scores(np.zeros(16000,dtype=np.float32),16000).get('Silence',0)>.5
-    finally:audio_model.close()
+        silence = np.zeros(round(16000 * detector.model.window_seconds), dtype=np.float32)
+        scores = detector.model.scores(silence, 16000)
+        if detector.surround:
+            assert scores.max() < detector.model.thresholds['balanced']
+        else:
+            assert scores.get('Silence', 0) > .5
+    finally:detector.model.close()
     c.timer.stop();mono=[1000.];wall=[utc_now()]
     c.session.clock=lambda:mono[0];c.session.wall_clock=lambda:wall[0]
     c.history.clock=lambda:wall[0];c.reminder_gate.clock=lambda:mono[0]

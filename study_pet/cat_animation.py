@@ -84,8 +84,8 @@ def _load_sheet(name):
 
 
 _base_sheet = lru_cache(maxsize=2)(_load_sheet)
-_action_sheet = lru_cache(maxsize=2)(_load_sheet)
-_return_sheet = lru_cache(maxsize=2)(_load_sheet)
+_action_sheet = lru_cache(maxsize=6)(_load_sheet)
+_return_sheet = lru_cache(maxsize=12)(_load_sheet)
 
 
 def _sheet(name):
@@ -106,9 +106,17 @@ def idle_returns():
 
 def warm_action(name):
     """Avoid loading an action or its return frames after the motion clock starts."""
+    clips = animations()
+    returns = idle_returns()
     _sheet(name)
-    if name in idle_returns():
+    if name in returns:
         _return_sheet(f"{name}-to-idle")
+    if name == "rest":
+        for stage in ("rest_enter", "rest_exit"):
+            if stage in clips:
+                _sheet(stage)
+            if stage in returns:
+                _return_sheet(f"{stage}-to-idle")
 
 
 def draw_idle_return(painter, bounds, transition, elapsed):

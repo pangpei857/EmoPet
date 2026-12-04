@@ -232,6 +232,8 @@ class VisualCueSnapshot:
     perclos_30s: float = 0.0
     yawn_seconds: float = 0.0
     yawn_count_120s: int = 0
+    slouch_seconds: float = 0.0
+    too_close_seconds: float = 0.0
 
 
 class VisualCueTracker:
@@ -263,6 +265,8 @@ class VisualCueTracker:
         self._yaw_dir: int = 0
         self._yaw_switches: deque[float] = deque(maxlen=48)
         self._sigh_motion: deque[tuple[float,float,float,float|None]] = deque(maxlen=45)
+        self._slouch_seconds = 0.0
+        self._too_close_seconds = 0.0
         self.latest = VisualCueSnapshot()
 
     def _clear_continuous(self):
@@ -280,6 +284,8 @@ class VisualCueTracker:
         self._yaw_anchor = None
         self._yaw_dir = 0
         self._sigh_motion.clear()
+        self._slouch_seconds = 0.0
+        self._too_close_seconds = 0.0
 
     def sigh_visual_check(self,timestamp):
         """Reject continuous mouth motion or corroborate a brief breath/shoulder drop."""
@@ -334,8 +340,33 @@ class VisualCueTracker:
 
         s = self.settings
         f = o.primary_features
+        shoulder_y = None
+        shoulder_w = None
+        if len(o.body_points) > 6 and o.body_points[5][2] >= 0.45 and o.body_points[6][2] >= 0.45:
+            shoulder_y = (o.body_points[5][1] + o.body_points[6][1]) / 2.0
+            shoulder_w = abs(o.body_points[5][0] - o.body_points[6][0])
+
+        def _update_slouch(face_hidden=False):
+            if shoulder_y is None or s.neutral_shoulder_y is None:
+                self._slouch_seconds = max(0.0, self._slouch_seconds - dt * 1.5)
+                return
+            ref_w = max(0.06, s.neutral_shoulder_width or shoulder_w or 0.20)
+            drop = shoulder_y - s.neutral_shoulder_y
+            drop_ratio = drop / ref_w
+            min_ratio = 0.28 if face_hidden else 0.24
+            if drop >= 0.065 and drop_ratio >= min_ratio:
+                self._slouch_seconds += dt
+            else:
+                self._slouch_seconds = max(0.0, self._slouch_seconds - dt * 2.0)
+
         if not o.frame_ok or not o.has_primary or f is None:
+            prev_slouch = self._slouch_seconds
             self._clear_continuous()
+            # Keep accumulating slouch/desk-nap when the student lowers their head onto the desk
+            # so the face disappears while single-person shoulders remain clearly dropped.
+            if o.frame_ok and o.person_fresh and len(o.persons) == 1 and shoulder_y is not None and s.neutral_shoulder_y is not None:
+                self._slouch_seconds = prev_slouch
+                _update_slouch(face_hidden=True)
             self.latest = VisualCueSnapshot(
                 timestamp=now,
                 valid_face=False,
@@ -343,15 +374,32 @@ class VisualCueTracker:
                 yaw_switches_30s=len(self._yaw_switches),
                 perclos_30s=self._compute_perclos(),
                 yawn_count_120s=len(self._yawns),
+                slouch_seconds=round(self._slouch_seconds, 2),
+                too_close_seconds=round(self._too_close_seconds, 2),
             )
             return self.latest
 
         funnel=dict(f.blendshapes).get('mouthFunnel',0.)
-        shoulder=None
-        if len(o.body_points)>6 and o.body_points[5][2]>=.5 and o.body_points[6][2]>=.5:
-            shoulder=(o.body_points[5][1]+o.body_points[6][1])/2
+        shoulder=shoulder_y if (len(o.body_points)>6 and o.body_points[5][2]>=.5 and o.body_points[6][2]>=.5) else None
         self._sigh_motion.append((now,f.jaw_open,max(0.,min(1.,funnel)),shoulder))
         while self._sigh_motion and now-self._sigh_motion[0][0]>2.0:self._sigh_motion.popleft()
+
+        # 0. Body posture cues: desk slouching / leaning too close to screen.
+        _update_slouch(face_hidden=False)
+        face_w = f.box.x2 - f.box.x1
+        too_close = False
+        if s.neutral_face_width is not None and s.neutral_face_width >= 0.04 and face_w > 0.0:
+            face_ratio = face_w / s.neutral_face_width
+            yaw_aligned = (s.neutral_yaw is None or f.yaw is None or abs(f.yaw - s.neutral_yaw) <= 22.0)
+            if shoulder_w is not None and s.neutral_shoulder_width is not None and s.neutral_shoulder_width >= 0.05:
+                shoulder_ratio = shoulder_w / s.neutral_shoulder_width
+                too_close = face_ratio >= 1.30 and shoulder_ratio >= 1.15
+            else:
+                too_close = yaw_aligned and face_ratio >= 1.35
+        if too_close:
+            self._too_close_seconds += dt
+        else:
+            self._too_close_seconds = max(0.0, self._too_close_seconds - dt * 2.0)
 
         # 1. Head turn (relative to calibrated neutral_yaw) & calibration-free yaw oscillation.
         if f.yaw is not None and math.isfinite(f.yaw):
@@ -461,6 +509,8 @@ class VisualCueTracker:
             perclos_30s=self._compute_perclos(),
             yawn_seconds=round(self._yawn_seconds, 2),
             yawn_count_120s=len(self._yawns),
+            slouch_seconds=round(self._slouch_seconds, 2),
+            too_close_seconds=round(self._too_close_seconds, 2),
         )
         return self.latest
 

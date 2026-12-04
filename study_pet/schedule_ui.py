@@ -1,11 +1,12 @@
 """Compact local schedule editor inside Companion Center."""
-from datetime import datetime,timedelta
+from datetime import datetime
 from PySide6.QtCore import Qt,QDateTime,Signal
-from PySide6.QtWidgets import (QAbstractItemView,QCheckBox,QComboBox,QDateTimeEdit,QDialog,QDialogButtonBox,
-    QFormLayout,QHBoxLayout,QLabel,QLineEdit,QMessageBox,QPushButton,QSpinBox,QTableWidget,
-    QTableWidgetItem,QVBoxLayout,QWidget)
+from PySide6.QtWidgets import (QCheckBox,QComboBox,QDateTimeEdit,QDialog,QDialogButtonBox,
+    QFormLayout,QFrame,QHBoxLayout,QLabel,QLineEdit,QMessageBox,QPushButton,
+    QVBoxLayout,QWidget)
 from .history import LOCAL_ZONE
-from .schedule import display
+from .todo_list import TodoList
+from .camera_ui import TimeSpinBox
 
 
 class SchedulePanel(QWidget):
@@ -14,57 +15,50 @@ class SchedulePanel(QWidget):
     schedule_changed=Signal(str,str)
 
     def __init__(self,schedule,reminders_enabled=True):
-        super().__init__();self.schedule=schedule;self.setWindowTitle('待办与日程')
-        layout=QVBoxLayout(self);top=QHBoxLayout()
+        super().__init__();self.schedule=schedule;self.setWindowTitle('待办与日程');self.setObjectName('panel')
+        layout=QVBoxLayout(self);layout.setContentsMargins(16,14,16,14);layout.setSpacing(12)
+        top=QHBoxLayout();top.setSpacing(10)
+        title = QLabel('待办清单')
+        title.setObjectName('title')
+        top.addWidget(title)
         self.filter=QComboBox()
-        for text,key in [('全部未完成','open'),('今天','today'),('近 7 天','week'),('无日期待办','undated'),('已完成','done')]:self.filter.addItem(text,key)
-        self.filter.currentIndexChanged.connect(self.refresh_data);top.addWidget(self.filter)
+        for text,key in [('全部事项','all'),('今天','today'),('近 7 天','week'),('无日期待办','undated'),('已完成','done')]:self.filter.addItem(text,key)
+        self.filter.currentIndexChanged.connect(self.refresh_data);top.addWidget(self.filter);top.addStretch()
         self.reminders=QCheckBox('允许日程到点提醒');self.reminders.setChecked(reminders_enabled)
         self.reminders.toggled.connect(self.reminders_changed);top.addWidget(self.reminders)
-        refresh=QPushButton('刷新');refresh.clicked.connect(self.refresh_data);top.addWidget(refresh);layout.addLayout(top)
-        add=QHBoxLayout();self.kind=QComboBox();self.kind.addItems(['待办','日程']);add.addWidget(self.kind)
-        self.title_edit=QLineEdit();self.title_edit.setPlaceholderText('要做什么？');add.addWidget(self.title_edit,2)
-        self.timed=QCheckBox('设置时间');self.timed.setChecked(False);add.addWidget(self.timed)
+        refresh=QPushButton('刷新');refresh.setCursor(Qt.CursorShape.PointingHandCursor);refresh.clicked.connect(self.refresh_data);top.addWidget(refresh);layout.addLayout(top)
+        add_card=QFrame();add_card.setObjectName('card')
+        add_box=QVBoxLayout(add_card);add_box.setContentsMargins(14,12,14,12);add_box.setSpacing(10)
+        row1=QHBoxLayout();row1.setSpacing(8)
+        self.kind=QComboBox();self.kind.addItems(['待办','日程']);self.kind.setMinimumWidth(86);row1.addWidget(self.kind)
+        self.title_edit=QLineEdit();self.title_edit.setPlaceholderText('要做什么？输入后按回车或点击添加…');row1.addWidget(self.title_edit,1)
+        button=QPushButton('添加');button.setObjectName('primary');button.setMinimumWidth(82);button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(self.add_item);row1.addWidget(button)
+        add_box.addLayout(row1)
+        row2=QHBoxLayout();row2.setSpacing(10)
+        self.timed=QCheckBox('设置时间');self.timed.setChecked(False);row2.addWidget(self.timed)
         self.when=QDateTimeEdit();self.when.setCalendarPopup(True);self.when.setDisplayFormat('yyyy-MM-dd HH:mm')
         self.when.setDateTime(QDateTime.currentDateTime().addSecs(3600));self.when.setEnabled(False)
-        self.timed.toggled.connect(self.when.setEnabled);add.addWidget(self.when)
-        self.minutes=QSpinBox();self.minutes.setRange(0,1440);self.minutes.setSuffix(' 分钟前');add.addWidget(self.minutes)
+        self.timed.toggled.connect(self.when.setEnabled);row2.addWidget(self.when)
+        self.minutes=TimeSpinBox();self.minutes.setRange(0,1440);self.minutes.setSuffix(' 分钟前');self.minutes.setMinimumWidth(138);row2.addWidget(self.minutes)
         self.kind.currentIndexChanged.connect(lambda i:self.minutes.setValue(15 if i else 0))
         self.repeat=QComboBox()
         for label,rule in [('不重复','none'),('每天','daily'),('每周','weekly')]:self.repeat.addItem(label,rule)
-        add.addWidget(self.repeat)
-        button=QPushButton('添加');button.clicked.connect(self.add_item);add.addWidget(button);layout.addLayout(add)
-        self.table=QTableWidget(0,6);self.table.setHorizontalHeaderLabels(['类型','时间/截止','标题','提醒','重复','状态'])
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.horizontalHeader().setStretchLastSection(True);layout.addWidget(self.table)
-        actions=QHBoxLayout()
-        for label,callback in [('标记完成 / 恢复',self.toggle_complete),('编辑',self.edit_selected),
-                               ('送到专注面板',self.focus_selected),('删除',self.delete_selected)]:
-            b=QPushButton(label);b.clicked.connect(callback);actions.addWidget(b)
-        layout.addLayout(actions)
-        note=QLabel('所有安排只保存在本机；明确要求设置定时提醒会自动保存，其他建议需点击卡片。')
-        layout.addWidget(note);self.refresh_data()
+        row2.addWidget(self.repeat);row2.addStretch()
+        add_box.addLayout(row2)
+        layout.addWidget(add_card)
+        self.checklist = TodoList()
+        self.checklist.toggle_requested.connect(self.set_completed)
+        self.checklist.edit_requested.connect(self.edit_item)
+        self.checklist.delete_requested.connect(self.delete_item)
+        self.checklist.focus_requested.connect(lambda title: self.focus_requested.emit(title, 25))
+        layout.addWidget(self.checklist, 1)
+        self.title_edit.returnPressed.connect(self.add_item)
+        self.refresh_data()
 
-    def selected(self):
-        row=self.table.currentRow();cell=self.table.item(row,0) if row>=0 else None
-        return self.schedule.item(cell.data(Qt.ItemDataRole.UserRole)) if cell else None
-
-    def refresh_data(self,*args):
-        key=self.filter.currentData();today=datetime.now(LOCAL_ZONE).date()
-        if key=='today':rows=self.schedule.items(status='open',start_day=today.isoformat(),end_day=today.isoformat())
-        elif key=='week':rows=self.schedule.items(status='open',start_day=today.isoformat(),end_day=(today+timedelta(days=6)).isoformat())
-        elif key=='undated':rows=[r for r in self.schedule.items(status='open',kind='todo') if not r['due_at']]
-        else:rows=self.schedule.items(status=key)
-        self.table.setRowCount(len(rows))
-        for n,r in enumerate(rows):
-            values=('日程' if r['kind']=='event' else '待办',display(r['start_at'] or r['due_at']),r['title'],
-                    str(r['remind_before_minutes'])+' 分钟前' if r['start_at'] or r['due_at'] else '—',
-                    {'none':'不重复','daily':'每天','weekly':'每周'}[r['repeat_rule']],
-                    '已完成' if r['status']=='done' else '未完成')
-            for col,value in enumerate(values):
-                cell=QTableWidgetItem(value);cell.setData(Qt.ItemDataRole.UserRole,r['id']);self.table.setItem(n,col,cell)
-        self.table.resizeColumnsToContents()
+    def refresh_data(self, *args):
+        key = self.filter.currentData()
+        self.checklist.set_items(self.schedule.checklist_items(key), self.schedule.clock(), done_only=key == 'done')
 
     def add_item(self):
         kind='event' if self.kind.currentIndex() else 'todo'
@@ -74,21 +68,21 @@ class SchedulePanel(QWidget):
             due_at=when if kind=='todo' else None,remind_before_minutes=self.minutes.value(),
             repeat_rule=self.repeat.currentData())
         if not key:QMessageBox.warning(self,'无法添加','请填写标题；日程还需要勾选并设置时间。');return
+        if self.filter.currentData() == 'done':
+            self.filter.setCurrentIndex(0)
         self.title_edit.clear();self.refresh_data();self.schedule_changed.emit('add',title)
 
-    def toggle_complete(self):
-        r=self.selected()
-        if r:
-            if r['status']=='done':
-                self.schedule.reopen(r['id']);action='reopen'
-            else:
-                self.schedule.complete(r['id']);action='complete'
-            self.refresh_data();self.schedule_changed.emit(action,r['title'])
+    def set_completed(self, key, title, checked):
+        saved = self.schedule.complete(key) if checked else self.schedule.reopen(key)
+        self.refresh_data()
+        if saved:
+            self.schedule_changed.emit('complete' if checked else 'reopen', title)
 
-    def edit_selected(self):
-        r=self.selected()
+    def edit_item(self, key):
+        r=self.schedule.item(key)
         if not r:return
-        dialog=QDialog(self);dialog.setWindowTitle('编辑安排');form=QFormLayout(dialog)
+        dialog=QDialog(self);dialog.setWindowTitle('编辑安排');dialog.setObjectName('panel');dialog.setMinimumWidth(420)
+        form=QFormLayout(dialog);form.setContentsMargins(18,16,18,16);form.setSpacing(10)
         title=QLineEdit(r['title']);title.setMaxLength(80);form.addRow('标题',title)
         notes=QLineEdit(r['notes']);notes.setMaxLength(300);form.addRow('备注',notes)
         timed=QCheckBox('设置时间');timed.setChecked(bool(r['start_at'] or r['due_at']));form.addRow('',timed)
@@ -98,17 +92,20 @@ class SchedulePanel(QWidget):
         else:when.setDateTime(QDateTime.currentDateTime().addSecs(3600))
         when.setEnabled(timed.isChecked());timed.toggled.connect(when.setEnabled);form.addRow('开始 / 截止',when)
         end_timed=QCheckBox('设置结束时间');end_timed.setChecked(bool(r['end_at']))
-        end_timed.setVisible(r['kind']=='event');form.addRow('',end_timed)
+        form.addRow('',end_timed)
         end=QDateTimeEdit();end.setCalendarPopup(True);end.setDisplayFormat('yyyy-MM-dd HH:mm')
         end.setDateTime(datetime.fromisoformat(r['end_at']).astimezone(LOCAL_ZONE).replace(tzinfo=None)
                         if r['end_at'] else when.dateTime().addSecs(3600))
-        end.setEnabled(end_timed.isChecked());end.setVisible(r['kind']=='event')
+        end.setEnabled(end_timed.isChecked())
         end_timed.toggled.connect(end.setEnabled);form.addRow('结束',end)
-        minutes=QSpinBox();minutes.setRange(0,1440);minutes.setValue(r['remind_before_minutes']);minutes.setSuffix(' 分钟前')
+        is_event = r['kind']=='event'
+        form.setRowVisible(end_timed, is_event)
+        form.setRowVisible(end, is_event)
+        minutes=TimeSpinBox();minutes.setRange(0,1440);minutes.setValue(r['remind_before_minutes']);minutes.setSuffix(' 分钟前')
         form.addRow('提前提醒',minutes)
         repeat=QComboBox()
         for label,rule in [('不重复','none'),('每天','daily'),('每周','weekly')]:repeat.addItem(label,rule)
-        repeat.setCurrentIndex({'none':0,'daily':1,'weekly':2}[r['repeat_rule']]);form.addRow('重复',repeat)
+        repeat.setCurrentIndex({'none':0,'daily':1,'weekly':2}.get(r['repeat_rule'],0));form.addRow('重复',repeat)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);form.addRow(buttons)
         if dialog.exec()!=QDialog.DialogCode.Accepted:return
@@ -122,12 +119,9 @@ class SchedulePanel(QWidget):
         else:self.schedule_changed.emit('edit',title.text().strip())
         self.refresh_data()
 
-    def focus_selected(self):
-        r=self.selected()
-        if r:self.focus_requested.emit(r['title'],25)
-
-    def delete_selected(self):
-        r=self.selected()
-        if r and QMessageBox.question(self,'删除安排',f'删除“{r["title"]}”？',
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes:
-            self.schedule.delete(r['id']);self.refresh_data();self.schedule_changed.emit('delete',r['title'])
+    def delete_item(self, key, title):
+        if QMessageBox.question(self, '删除安排', f'删除“{title}”？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            if self.schedule.delete(key):
+                self.refresh_data()
+                self.schedule_changed.emit('delete', title)

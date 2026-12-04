@@ -92,6 +92,26 @@ class ScheduleStore:
             return rows[:max(0,min(1000,int(limit)))]
         return self._run(read,[])
 
+    def checklist_items(self, scope='all'):
+        """Return both sections, independently ordered, before the view paginates."""
+        where = ''
+        args = ()
+        if scope in ('today', 'week'):
+            day = self.clock().astimezone(LOCAL_ZONE).date()
+            start = datetime.combine(day, datetime.min.time(), LOCAL_ZONE)
+            end = start + timedelta(days=1 if scope == 'today' else 7)
+            # An undated task belongs to its creation day in date-filtered views.
+            where = 'WHERE COALESCE(start_at,due_at,created_at) >= ? AND COALESCE(start_at,due_at,created_at) < ?'
+            args = (stamp(start), stamp(end))
+        elif scope == 'undated':
+            where = "WHERE kind='todo' AND due_at IS NULL"
+        elif scope == 'done':
+            where = "WHERE status='done'"
+        sql = f"""SELECT * FROM schedule_items {where}
+                  ORDER BY CASE WHEN status='done' THEN updated_at END DESC,
+                           COALESCE(start_at,due_at,'9999'), created_at, rowid"""
+        return self._run(lambda c: [dict(r) for r in c.execute(sql, args)], [])
+
     def update(self,item_id,**fields):
         allowed={'title','notes','start_at','end_at','due_at','remind_before_minutes','repeat_rule'}
         if not fields or set(fields)-allowed:return False
@@ -125,7 +145,12 @@ class ScheduleStore:
         target=old['start_at'] or old['due_at']
         if old['repeat_rule'] in {'daily','weekly'} and target:
             step=timedelta(days=1 if old['repeat_rule']=='daily' else 7)
-            shift=lambda value:datetime.fromisoformat(value)+step if value else None
+            base_dt=datetime.fromisoformat(target)
+            now_dt=self.clock().astimezone(LOCAL_ZONE)
+            advance=step
+            while base_dt+advance<=now_dt:
+                advance+=step
+            shift=lambda value:datetime.fromisoformat(value)+advance if value else None
             return self.add(old['kind'],old['title'],start_at=shift(old['start_at']),end_at=shift(old['end_at']),
                 due_at=shift(old['due_at']),remind_before_minutes=old['remind_before_minutes'],
                 repeat_rule=old['repeat_rule'],notes=old['notes'],source=old['source'],source_turn_id=old['source_turn_id'])

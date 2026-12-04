@@ -78,6 +78,7 @@ class MemoryExtractor(QObject):
         self.batch_size = max(1, int(batch_size))
         self._pending = []
         self._in_flight_turns = []
+        self._shutting_down = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.flush)
@@ -89,7 +90,7 @@ class MemoryExtractor(QObject):
     def busy(self):
         return self.client.busy
 
-    def observe_turn(self, turn_id, user_text, assistant_answer, *, had_schedule_only=False):
+    def observe_turn(self, turn_id, user_text, assistant_answer, had_schedule_only=False):
         if not self.long_memory.enabled or not self.persona.auto_learn:
             return False
         text = str(user_text or '').strip()
@@ -187,6 +188,7 @@ class MemoryExtractor(QObject):
                 changes.append('记住：' + content)
 
         if not changes:
+            self._resume_pending()
             return
         summary = '已自动学习：' + '；'.join(changes[:3]) + (' 等' if len(changes) > 3 else '')
         receipt = {
@@ -202,11 +204,19 @@ class MemoryExtractor(QObject):
             'undone': False,
         }
         self.learned.emit(summary, receipt)
+        self._resume_pending()
+
+    def _resume_pending(self):
+        if not self._shutting_down and self._pending and self.long_memory.enabled and self.persona.auto_learn:
+            if any(has_memory_cue(u) for _, u, _ in self._pending) or len(self._pending) >= self.batch_size:
+                self._schedule_flush()
 
     def _on_failed(self, *args):
         self._in_flight_turns = []
+        self._resume_pending()
 
     def shutdown(self):
+        self._shutting_down = True
         self._timer.stop()
         self._pending.clear()
         self._in_flight_turns = []

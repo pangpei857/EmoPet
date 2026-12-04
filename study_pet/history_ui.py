@@ -2,7 +2,7 @@
 from datetime import date,timedelta
 
 from PySide6.QtCore import Qt,QTimer,Signal,QDate,QSignalBlocker
-from PySide6.QtWidgets import (QAbstractItemView,QCheckBox,QComboBox,QDateEdit,QGridLayout,QHBoxLayout,QHeaderView,QLabel,QMenu,
+from PySide6.QtWidgets import (QAbstractItemView,QCheckBox,QComboBox,QDateEdit,QFrame,QGridLayout,QHBoxLayout,QHeaderView,QLabel,QMenu,
     QPlainTextEdit,QPushButton,QTableWidget,QTableWidgetItem,QTabWidget,QVBoxLayout,QWidget)
 
 from .history import BEHAVIOR_LABELS,KIND_LABELS,RESPONSE_LABELS,STATE_LABELS,display_time,local_day,response_allowed
@@ -32,39 +32,46 @@ class HistoryPanel(QWidget):
         self._sessions=[];self._reminders=[]
         self.setWindowTitle('猫咪 · 学习记录');self.setObjectName('panel')
         self.resize(1000,700);self.setMinimumSize(680,480)
-        outer=QVBoxLayout(self);outer.setContentsMargins(24,22,24,20);outer.setSpacing(12)
-        header=QHBoxLayout();title=QLabel('学习记录');title.setObjectName('title');header.addWidget(title);header.addStretch()
+        outer=QVBoxLayout(self);outer.setContentsMargins(18,16,18,14);outer.setSpacing(12)
+        header=QHBoxLayout();header.setSpacing(8);title=QLabel('学习记录');title.setObjectName('title');header.addWidget(title);header.addStretch()
         self.period=QComboBox()
         for label,key in [('今天','today'),('近 7 天','week'),('全部记录','all')]:self.period.addItem(label,key)
         self.period.currentIndexChanged.connect(self.refresh_data);header.addWidget(self.period)
-        self.refresh_button=QPushButton('刷新');self.refresh_button.clicked.connect(self.refresh_data);header.addWidget(self.refresh_button)
-        self.example_button=QPushButton('发送示例提醒');menu=QMenu(self)
+        self.refresh_button=QPushButton('刷新');self.refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_button.clicked.connect(self.refresh_data);header.addWidget(self.refresh_button)
+        self.example_button=QPushButton('发送示例提醒');self.example_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        menu=QMenu(self)
         menu.addAction('示例：手机提醒',lambda:self.sample_requested.emit('phone'))
         menu.addAction('示例：眉部关怀',lambda:self.sample_requested.emit('care'))
         menu.addAction('示例：困惑关怀',lambda:self.sample_requested.emit('confused'))
         menu.addAction('示例：分心提醒',lambda:self.sample_requested.emit('distracted'))
         self.example_button.setMenu(menu);header.addWidget(self.example_button);outer.addLayout(header)
-        cards=QHBoxLayout();self.time_card=QLabel();self.round_card=QLabel();self.reminder_card=QLabel()
-        for card in (self.time_card,self.round_card,self.reminder_card):
-            card.setStyleSheet('background:#FFF2CD;color:#71501D;border-radius:10px;padding:14px;font-size:16px;')
+        cards=QHBoxLayout();cards.setSpacing(12)
+        self.time_card=QLabel();self.round_card=QLabel();self.reminder_card=QLabel()
+        for card,accent in ((self.time_card,'#EBB93E'),(self.round_card,'#4E8B73'),(self.reminder_card,'#D69E4E')):
+            card.setTextFormat(Qt.TextFormat.RichText)
+            card.setStyleSheet(
+                f'background:#FFFFFF;color:#3E2D12;border:1px solid #E8E1D1;border-left:4px solid {accent};'
+                f'border-radius:12px;padding:12px 16px;'
+            )
             card.setWordWrap(True);cards.addWidget(card,1)
         outer.addLayout(cards)
         self.tabs=QTabWidget();outer.addWidget(self.tabs,1)
-        sessions_page=QWidget();sessions_layout=QVBoxLayout(sessions_page)
+        sessions_page=QWidget();sessions_layout=QVBoxLayout(sessions_page);sessions_layout.setContentsMargins(6,10,6,6);sessions_layout.setSpacing(10)
         self.sessions_table=self.table(['开始时间','任务','类型','计划时长','实际投入','状态','真实提醒'])
         self.sessions_table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.Stretch)
         self.sessions_table.itemSelectionChanged.connect(self.select_session)
         sessions_layout.addWidget(self.sessions_table,3)
-        self.details=QPlainTextEdit();self.details.setReadOnly(True);self.details.setMinimumHeight(120)
+        self.details=QPlainTextEdit();self.details.setReadOnly(True);self.details.setMinimumHeight(115)
         self.details.setPlaceholderText('选择一轮学习，查看用时和相关提醒。')
         sessions_layout.addWidget(self.details,1);self.tabs.addTab(sessions_page,'每轮学习')
-        reminders_page=QWidget();reminders_layout=QVBoxLayout(reminders_page)
+        reminders_page=QWidget();reminders_layout=QVBoxLayout(reminders_page);reminders_layout.setContentsMargins(6,10,6,6);reminders_layout.setSpacing(10)
         self.reminders_table=self.table(['提醒时间','类型','来源','所属任务','你的回应'])
         self.reminders_table.horizontalHeader().setSectionResizeMode(3,QHeaderView.ResizeMode.Stretch)
         self.reminders_table.itemSelectionChanged.connect(self.select_reminder);reminders_layout.addWidget(self.reminders_table,1)
-        self.reminder_detail=QLabel('选择一条提醒，可以补充反馈。');self.reminder_detail.setWordWrap(True)
+        self.reminder_detail=QLabel('选择一条提醒，可以补充反馈。');self.reminder_detail.setObjectName('statusBox');self.reminder_detail.setWordWrap(True)
         self.reminder_detail.setTextFormat(Qt.TextFormat.PlainText);reminders_layout.addWidget(self.reminder_detail)
-        responses=QGridLayout();self.response_layout=responses;self.response_buttons={}
+        responses=QGridLayout();responses.setSpacing(8);self.response_layout=responses;self.response_buttons={}
         for key,text in RESPONSE_LABELS.items():
             button=QPushButton(text);button.setEnabled(False)
             button.clicked.connect(lambda checked=False,k=key:self.respond_selected(k))
@@ -80,13 +87,14 @@ class HistoryPanel(QWidget):
             self.summary_service.status_changed.connect(self.message.setText)
 
     def _build_summaries(self):
-        page=QWidget();layout=QVBoxLayout(page)
-        row=QHBoxLayout();self.summary_scope=QComboBox();self.summary_scope.addItem('选中学习轮次','session');self.summary_scope.addItem('指定日期汇总','day')
+        page=QWidget();layout=QVBoxLayout(page);layout.setContentsMargins(6,10,6,6);layout.setSpacing(10)
+        row=QHBoxLayout();row.setSpacing(8);self.summary_scope=QComboBox();self.summary_scope.addItem('选中学习轮次','session');self.summary_scope.addItem('指定日期汇总','day')
         row.addWidget(self.summary_scope)
         self.summary_date=QDateEdit();self.summary_date.setCalendarPopup(True);self.summary_date.setDisplayFormat('yyyy-MM-dd')
         self.summary_date.setDate(QDate.fromString(local_day(self.history.clock()),'yyyy-MM-dd'));row.addWidget(self.summary_date)
         self.summary_local=QPushButton('更新本地小结');self.summary_local.clicked.connect(self.refresh_summary);row.addWidget(self.summary_local)
-        self.summary_ai=QPushButton('生成 DeepSeek 复盘');self.summary_ai.clicked.connect(self.generate_ai_summary);row.addWidget(self.summary_ai)
+        self.summary_ai=QPushButton('生成 DeepSeek 复盘');self.summary_ai.setObjectName('primary');self.summary_ai.clicked.connect(self.generate_ai_summary);row.addWidget(self.summary_ai)
+        row.addStretch()
         layout.addLayout(row)
         self.ai_consent=QCheckBox('本次允许发送所选任务、统计和相关文字给 DeepSeek')
         self.ai_consent.setToolTip('点击生成后才发送当前范围的任务、统计、你的补充及相关完整问答；不发送画面。可先在“相关问答与依据”查看。')
@@ -95,33 +103,37 @@ class HistoryPanel(QWidget):
         self.summary_sources=QPlainTextEdit();self.summary_sources.setReadOnly(True)
         self.summary_views.addTab(self.summary_text,'学习复盘');self.summary_views.addTab(self.summary_sources,'相关问答与依据')
         layout.addWidget(self.summary_views,1)
-        self.self_note=QPlainTextEdit();self.self_note.setMaximumHeight(70)
-        self.self_note.setPlaceholderText('可选：这轮／这一天完成了什么？还有哪里没弄懂？');layout.addWidget(self.self_note)
-        self.save_note_button=QPushButton('保存我的补充');self.save_note_button.clicked.connect(self.save_summary_note);layout.addWidget(self.save_note_button)
+        note_row=QHBoxLayout();note_row.setSpacing(8)
+        self.self_note=QPlainTextEdit();self.self_note.setMaximumHeight(68)
+        self.self_note.setPlaceholderText('可选：这轮／这一天完成了什么？还有哪里没弄懂？');note_row.addWidget(self.self_note,1)
+        self.save_note_button=QPushButton('保存我的补充');self.save_note_button.setMinimumHeight(40)
+        self.save_note_button.clicked.connect(self.save_summary_note);note_row.addWidget(self.save_note_button,0,Qt.AlignmentFlag.AlignBottom)
+        layout.addLayout(note_row)
         self.summary_scope.currentIndexChanged.connect(self.refresh_summary)
         self.summary_date.dateChanged.connect(self.refresh_summary)
         self.tabs.addTab(page,'学习小结')
 
     def _build_behaviors(self):
-        page=QWidget();layout=QVBoxLayout(page)
+        page=QWidget();layout=QVBoxLayout(page);layout.setContentsMargins(6,10,6,6);layout.setSpacing(10)
         filters = QHBoxLayout()
         self.behavior_filter = QComboBox()
         self.behavior_filter.addItem('全部行为', 'all')
         self.behavior_filter.addItem('工位状态', 'workstation')
         filters.addWidget(self.behavior_filter)
-        filters.addStretch()
-        layout.addLayout(filters)
         self.behavior_hint = QLabel()
+        self.behavior_hint.setObjectName('muted')
         self.behavior_hint.setWordWrap(True)
-        layout.addWidget(self.behavior_hint)
+        filters.addWidget(self.behavior_hint, 1)
+        layout.addLayout(filters)
         self.behavior_table=self.table(['开始','结束','行为','有效时长','状态','你的标记'])
         self.behavior_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
         self.behavior_table.itemSelectionChanged.connect(self.select_behavior);layout.addWidget(self.behavior_table,1)
         self.behavior_detail = QLabel()
+        self.behavior_detail.setObjectName('statusBox')
         self.behavior_detail.setTextFormat(Qt.TextFormat.PlainText)
         self.behavior_detail.setWordWrap(True)
         layout.addWidget(self.behavior_detail)
-        row=QHBoxLayout();self.behavior_buttons={}
+        row=QHBoxLayout();row.setSpacing(8);self.behavior_buttons={}
         for key,label in [('false_positive','标记误报'),('research','用于查资料'),('thinking','正在思考'),('paper','看书写字'),(None,'恢复未确认')]:
             button=QPushButton(label);button.clicked.connect(lambda checked=False,k=key:self.correct_selected_behavior(k))
             row.addWidget(button);self.behavior_buttons[key]=button
@@ -170,13 +182,28 @@ class HistoryPanel(QWidget):
             if rows and table.currentRow()!=selection:
                 table.selectRow(selection)
 
+    @staticmethod
+    def _set_plain_text_if_changed(widget, text):
+        if widget.toPlainText() != text:
+            widget.setPlainText(text)
+
     def refresh_data(self,*args):
         self.before_refresh()
         selected=self.selected(self.sessions_table,self._sessions);selected_event=self.selected(self.reminders_table,self._reminders)
         start,end=self.range();summary=self.history.summary(start,end)
-        self.time_card.setText('学习投入\n'+duration_text(summary['seconds']))
-        self.round_card.setText(f"完成学习\n{summary['completed']} 轮")
-        self.reminder_card.setText(f"真实提醒 {summary['reminders']} 次\n已标误报 {summary['corrections']} 次")
+        self.time_card.setText(
+            f"<div style='color:#7E796D;font-size:12px;font-weight:600;'>学习投入</div>"
+            f"<div style='color:#4E3610;font-size:20px;font-weight:700;margin-top:4px;'>{duration_text(summary['seconds'])}</div>"
+        )
+        self.round_card.setText(
+            f"<div style='color:#7E796D;font-size:12px;font-weight:600;'>完成学习</div>"
+            f"<div style='color:#2D6550;font-size:20px;font-weight:700;margin-top:4px;'>{summary['completed']} 轮</div>"
+        )
+        self.reminder_card.setText(
+            f"<div style='color:#7E796D;font-size:12px;font-weight:600;'>真实提醒 · 误报校正</div>"
+            f"<div style='color:#5A4119;font-size:20px;font-weight:700;margin-top:4px;'>{summary['reminders']} 次"
+            f"<span style='color:#857E71;font-size:12px;font-weight:500;'>　已标误报 {summary['corrections']} 次</span></div>"
+        )
         self._sessions=self.history.sessions(start,end)
         self.fill(self.sessions_table,self._sessions,lambda s:[display_time(s['started_at']),s['task'],
             '学习' if s['kind']=='focus' else '休息',duration_text(s['planned_seconds']),duration_text(s['elapsed']),
@@ -193,16 +220,16 @@ class HistoryPanel(QWidget):
     def select_session(self):
         s=self.selected(self.sessions_table,self._sessions)
         if not s:
-            self.details.setPlainText('这个范围内还没有学习记录。开始一轮专注后，会自动保存。')
+            self._set_plain_text_if_changed(self.details,'这个范围内还没有学习记录。开始一轮专注后，会自动保存。')
             self.refresh_summary();self.refresh_behaviors();return
         lines=[s['task'],f"开始：{display_time(s['started_at'])}    结束：{display_time(s['ended_at'])}",
             f"实际投入：{duration_text(s['elapsed'])}    暂停：{s['pause_count']} 次    状态：{STATE_LABELS.get(s['status'],s['status'])}"]
         events=self.history.reminders(session_id=s['id'])
         if not events:lines.append('本轮没有视觉提醒记录。')
         for event in reversed(events):
-            lines.append(f"{display_time(event['created_at'])}  {KIND_LABELS[event['kind']]} · {RESPONSE_LABELS.get(event['response'],'尚未回应')}")
+            lines.append(f"{display_time(event['created_at'])}  {KIND_LABELS.get(event['kind'],event['kind'])} · {RESPONSE_LABELS.get(event['response'],'尚未回应')}")
         if s['status']=='interrupted':lines.append('上次运行意外中断，用时保留到最后一次自动保存。')
-        self.details.setPlainText('\n'.join(lines))
+        self._set_plain_text_if_changed(self.details,'\n'.join(lines))
         self.refresh_summary();self.refresh_behaviors()
 
     def select_reminder(self):
@@ -241,10 +268,10 @@ class HistoryPanel(QWidget):
         if not hasattr(self,'summary_text'):return
         scope,target=self.summary_selection();self.summary_date.setEnabled(scope=='day');self.update_summary_buttons()
         if self.summary_service is None:
-            self.summary_text.setPlainText('学习小结将在应用的学习记录入口中提供。');return
+            self._set_plain_text_if_changed(self.summary_text,'学习小结将在应用的学习记录入口中提供。');return
         if target is None:
-            self.summary_text.setPlainText('请在“每轮学习”选择一轮学习，或切换为指定日期汇总。')
-            self.summary_sources.clear();return
+            self._set_plain_text_if_changed(self.summary_text,'请在“每轮学习”选择一轮学习，或切换为指定日期汇总。')
+            self._set_plain_text_if_changed(self.summary_sources,'');return
         record=self.summary_service.ensure(scope,target)
         if not record:return
         if self._summary_target!=(scope,target):
@@ -255,7 +282,7 @@ class HistoryPanel(QWidget):
         elif record['ai_status']=='stale':lines.extend(['','记录或反馈已更新，旧的DeepSeek复盘已隐藏，可重新生成。'])
         elif record['ai_status']=='pending':lines.extend(['','DeepSeek正在生成；本地统计版已保存。'])
         elif record['ai_status']=='failed':lines.extend(['','DeepSeek复盘未生成：'+record['ai_error']])
-        self.summary_text.setPlainText('\n'.join(lines))
+        self._set_plain_text_if_changed(self.summary_text,'\n'.join(lines))
         sources=['关联问答（中断回答仅保留记录，不作为复盘依据）：']
         for index,turn in enumerate(record['facts']['chats'],1):
             state={'complete':'已完整回答','pending':'正在回答','stopped':'回答中断','error':'生成失败'}.get(turn['status'],'未完整回答')
@@ -263,7 +290,7 @@ class HistoryPanel(QWidget):
         if not record['facts']['chats']:sources.append('这个范围没有关联对话。')
         sources.extend(['',f"统计依据：{len(record['facts']['source_behavior_ids'])} 个行为片段，具体起止时间见“行为时间线”。",
             '数字来自本地统计；事件不等于情绪或专注程度。'])
-        self.summary_sources.setPlainText('\n'.join(sources));self.update_summary_buttons()
+        self._set_plain_text_if_changed(self.summary_sources,'\n'.join(sources));self.update_summary_buttons()
 
     def generate_ai_summary(self):
         scope,target=self.summary_selection()

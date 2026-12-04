@@ -12,12 +12,12 @@ if __name__=='__main__':
 
 from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
 from study_pet.cat_animation import pet_icon
 from study_pet.storage import Store
-from study_pet.ui import Companion, STYLE
+from study_pet.ui import Companion, apply_theme
 from study_pet.vision_profiles import DEFAULT_VISION_PROFILE, VISION_PROFILES
 
 
@@ -35,13 +35,16 @@ def run_desktop(app, directory):
 
         heartbeat = QTimer(app)
         heartbeat.timeout.connect(reset_watchdog)
+        def stop_watchdog():
+            heartbeat.stop()
+            faulthandler.cancel_dump_traceback_later()
+        app.aboutToQuit.connect(stop_watchdog)
         reset_watchdog()
         heartbeat.start(1000)
         try:
             return app.exec()
         finally:
-            heartbeat.stop()
-            faulthandler.cancel_dump_traceback_later()
+            stop_watchdog()
 
 
 def smoke_test(companion, preview):
@@ -105,10 +108,8 @@ def main():
     args=parser.parse_args()
     app=QApplication(sys.argv);app.setApplicationName("MomoStudyPet")
     app.setOrganizationName("Momo");app.setApplicationDisplayName("猫咪学习搭子")
-    app.setQuitOnLastWindowClosed(False);app.setStyle("Fusion");app.setStyleSheet(STYLE)
-    app_font=QFont("Microsoft YaHei UI",10)
-    app_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-    app.setFont(app_font)
+    app.setQuitOnLastWindowClosed(False)
+    apply_theme(app)
     app.setWindowIcon(pet_icon())
     testing=args.smoke_test or args.vision_smoke_test or args.companion_smoke_test or args.chat_smoke_test or args.music_smoke_test or args.upgrade_smoke_test
     temporary=tempfile.TemporaryDirectory(prefix="momo-smoke-") if testing else None
@@ -139,9 +140,10 @@ def main():
                     if not message:return
                     if message.strip()=="quit":companion.quit()
                     elif message.strip()=='chat':companion.show_chat()
-                    else:companion.restore()
+                    else:companion.show_pet()
                     c.close();c.deleteLater()
                 connection.readyRead.connect(receive)
+                connection.disconnected.connect(connection.deleteLater)
                 if connection.bytesAvailable():receive()
         server.newConnection.connect(activate)
     if testing:
@@ -193,7 +195,7 @@ def main():
 if __name__=="__main__":
     try:sys.exit(main())
     except Exception:
-        if any(flag in sys.argv for flag in ('--smoke-test','--vision-smoke-test','--companion-smoke-test','--chat-smoke-test','--music-smoke-test')):
+        if any(flag in sys.argv for flag in ('--smoke-test','--vision-smoke-test','--companion-smoke-test','--chat-smoke-test','--music-smoke-test','--upgrade-smoke-test')):
             raise
         logging.exception("桌宠启动失败")
         from PySide6.QtWidgets import QMessageBox

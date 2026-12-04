@@ -90,7 +90,7 @@ def run_analysis(latest,stop,output,message,model_profile=DEFAULT_VISION_PROFILE
     except Exception as error:
         logging.exception('Local vision model startup failed')
         if not stop.is_set():
-            message = str(error) if isinstance(error, FileNotFoundError) else '已有画面，但所选本地识别方案未能启动。可切换到原版 YOLOv8s 再试。'
+            message = str(error) if isinstance(error, FileNotFoundError) else '已有画面，但所选本地识别方案未能启动。可切换到 YOLOv8s（轻量兼容）再试。'
             offer(output,{'type':'error','text':message})
         stop.set()
     finally:

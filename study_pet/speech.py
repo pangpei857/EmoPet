@@ -2,6 +2,8 @@
 
 import base64
 import binascii
+import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import sys
@@ -27,7 +29,9 @@ public static class MomoDictation {
             return;
         }
         using (var engine = new SpeechRecognitionEngine(recognizer))
-        using (var completed = new ManualResetEvent(false)) {
+        using (var completed = new ManualResetEvent(false))
+        using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset,
+               @"Local\MomoDictationStop-" + System.Diagnostics.Process.GetCurrentProcess().Id)) {
             try {
                 engine.LoadGrammar(new DictationGrammar());
             } catch (Exception) {
@@ -42,6 +46,8 @@ public static class MomoDictation {
             }
             var words = new StringBuilder();
             Exception failure = null;
+            int peak = 0;
+            engine.AudioLevelUpdated += (sender, e) => { peak = Math.Max(peak, e.AudioLevel); };
             engine.SpeechRecognized += (sender, e) => {
                 if (words.Length < 6000 && !String.IsNullOrWhiteSpace(e.Result.Text)) {
                     var text = e.Result.Text.Trim();
@@ -57,14 +63,17 @@ public static class MomoDictation {
             engine.RecognizeAsync(RecognizeMode.Multiple);
             Console.WriteLine("READY");
             Console.Out.Flush();
-            completed.WaitOne();
+            if (WaitHandle.WaitAny(new WaitHandle[] { completed, stop }) == 1) {
+                engine.RecognizeAsyncStop();
+                completed.WaitOne();
+            }
             if (failure != null) {
                 Console.WriteLine("ERROR MICROPHONE_UNAVAILABLE");
                 Console.Out.Flush();
                 return;
             }
             if (words.Length == 0) {
-                Console.WriteLine("ERROR NO_SPEECH");
+                Console.WriteLine(peak == 0 ? "ERROR NO_INPUT_LEVEL" : "ERROR NO_SPEECH");
                 Console.Out.Flush();
                 return;
             }
@@ -127,6 +136,7 @@ _MESSAGES = {
     "MICROPHONE_UNAVAILABLE": "无法读取麦克风。请检查 Windows 默认输入设备、麦克风权限和设备占用状态。",
     "DICTATION_TIMEOUT": "本地听写未能及时结束，请重试。",
     "NO_SPEECH": "这次没有识别到文字，请靠近麦克风再试一次。",
+    "NO_INPUT_LEVEL": "听写引擎没有检测到输入电平。请在 Windows 设置 → 系统 → 声音 → 输入，检查默认麦克风、静音和输入音量。",
     "NO_CHINESE_VOICE": "未找到可用的 Windows 中文播报语音。请在系统中安装中文朗读语音。",
     "PLAYBACK_UNAVAILABLE": "Windows 语音播报失败。请检查系统的朗读语音和输出设备。",
 }
@@ -163,8 +173,19 @@ class LocalSpeech(QObject):
             return True
         self._set_state("finishing")
         self._user_stopped = True
-        self._process.kill()
-        self._timer.start(2000)
+        if sys.platform == 'win32':
+            kernel = ctypes.WinDLL('kernel32')
+            kernel.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+            kernel.OpenEventW.restype = wintypes.HANDLE
+            kernel.SetEvent.argtypes = kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.OpenEventW(2, False, rf'Local\MomoDictationStop-{self._process.processId()}')
+            if handle:
+                try:
+                    kernel.SetEvent(handle)
+                finally:
+                    kernel.CloseHandle(handle)
+        self._process.closeWriteChannel()
+        self._timer.start(5000)
         return True
 
     def speak(self, text):
@@ -286,7 +307,7 @@ class LocalSpeech(QObject):
         if not cancelled:
             if timeout_message:
                 self.failed.emit(timeout_message)
-            elif user_stopped:
+            elif user_stopped and self._terminal is None:
                 if parts:
                     self.recognized.emit("".join(parts))
                 else:

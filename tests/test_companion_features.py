@@ -29,8 +29,9 @@ class FakeAudioSensing(QObject):
     candidate = Signal(object)
     status_changed = Signal(str)
 
-    def __init__(self, parent, *, personal_sigh=None):
+    def __init__(self, parent, *, personal_sigh=None, microphone=''):
         super().__init__(parent)
+        self.microphone = microphone
         self.personal_sigh = personal_sigh
         self.update = Mock()
         self.shutdown = Mock()

@@ -1,14 +1,15 @@
 import random
-from threading import Thread
+from threading import Event, Thread
 import time
 import numpy as np
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QActionGroup, QColor, QFont, QPainter, QPainterPath, QPen, QShortcut, QKeySequence
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QHBoxLayout,
-    QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QActionGroup, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF, QShortcut, QKeySequence
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QMenu, QMessageBox, QProxyStyle, QPushButton, QScrollArea, QStyle, QStyleFactory,
+    QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from .camera_ui import TimeSpinBox
-from .cat_animation import pet_icon
+from .cat_animation import animations as cat_animations, pet_icon
 from .pikachu import PetCanvas, ACTION_LABELS
 from .focus import FocusSession, Status
 from .storage import Store
@@ -33,30 +34,509 @@ from .companion_state import CompanionStateMachine,ENCOURAGEMENTS
 
 
 STYLE = """
-QWidget { font-family: 'Microsoft YaHei UI', 'Microsoft YaHei'; color: #263532; font-size: 13px; }
-QWidget#panel { background: #FBF9F0; }
-QLabel#title { font-size: 25px; font-weight: 700; color: #71501D; }
-QLabel#muted { color: #7A8580; font-size: 12px; }
-QLabel#question { font-size: 15px; font-weight: 600; }
-QLineEdit { background: white; border: 1px solid #DCE4DD; border-radius: 10px; padding: 12px; selection-background-color: #D0E8DC; }
-QLineEdit:focus { border-color: #50957D; }
-QLineEdit:disabled { background: #F0F1EB; color: #7A8580; }
-QPushButton { background: #FFFFFF; border: 1px solid #DCE4DD; border-radius: 9px; padding: 9px 14px; }
-QPushButton:hover { background: #EDF3EB; border-color: #B1C7BA; }
-QPushButton:pressed { background: #E2EDE2; }
-QPushButton:checked { background: #FFF0B9; border-color: #CFAC51; color: #795619; font-weight: 600; }
-QPushButton:disabled { color: #A3ABA4; background: #F0F1EB; }
-QPushButton#primary { background: #F1C44E; color: #563D15; border: 0; font-weight: 600; }
-QPushButton#primary:hover { background: #E8B739; }
-QPushButton#primary:disabled { background: #F0F1EB; color: #A3ABA4; }
-QPushButton#textButton { border: 0; background: transparent; color: #648071; padding: 5px; }
-QSpinBox { border: 1px solid #DCE4DD; background: white; border-radius: 8px; padding: 7px; }
-QSpinBox QLineEdit { border: 0; padding: 0; border-radius: 0; background: transparent; }
-QSpinBox:disabled { background: #F0F1EB; color: #7A8580; }
-QMenu { background: #FCFCF8; border: 1px solid #DCE4DD; padding: 6px; }
-QMenu::item { padding: 7px 24px 7px 12px; border-radius: 5px; }
-QMenu::item:selected { background: #FFF0B9; }
+QWidget {
+    font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI';
+    color: #2B2A26;
+    font-size: 13px;
+}
+QWidget#panel, QDialog {
+    background: #F8F5EC;
+}
+QFrame#card {
+    background: #FFFFFF;
+    border: 1px solid #E8E1D1;
+    border-radius: 14px;
+}
+QFrame#softCard {
+    background: #F3EFE3;
+    border: 1px solid #E7DFCC;
+    border-radius: 12px;
+}
+QLabel {
+    background: transparent;
+}
+QLabel#title {
+    font-size: 22px;
+    font-weight: 700;
+    color: #5C4116;
+}
+QLabel#sectionTitle {
+    font-size: 15px;
+    font-weight: 700;
+    color: #4D3B1E;
+}
+QLabel#muted {
+    color: #7B796F;
+    font-size: 12px;
+}
+QLabel#question {
+    font-size: 14px;
+    font-weight: 600;
+    color: #3E392E;
+}
+QLabel#pillBadge {
+    background: #ECF5F0;
+    color: #2E644E;
+    border: 1px solid #C6DFD3;
+    border-radius: 11px;
+    padding: 4px 11px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QLabel#warmPill {
+    background: #FDF1CA;
+    color: #6B4C16;
+    border: 1px solid #E8CF87;
+    border-radius: 11px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QLabel#statusBox {
+    background: #F7F4EA;
+    border: 1px solid #EAE3D3;
+    border-radius: 10px;
+    padding: 8px 11px;
+    color: #5B5950;
+    font-size: 12px;
+}
+QTabWidget::pane {
+    border: 0;
+    background: #F8F5EC;
+    margin-top: 2px;
+}
+QTabWidget#mainTabs::pane {
+    border-top: 1px solid #E8E1D1;
+    background: #F8F5EC;
+    margin-top: 0;
+}
+QTabBar {
+    background: transparent;
+}
+QTabWidget#mainTabs > QTabBar {
+    background: transparent;
+    padding: 6px 18px 0 18px;
+}
+QTabBar::tab {
+    background: transparent;
+    color: #746B5A;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 7px 18px;
+    margin: 4px 4px 6px 0;
+    font-size: 13px;
+    font-weight: 600;
+}
+QTabBar::tab:hover {
+    background: #EFE9D9;
+    color: #4A3718;
+}
+QTabBar::tab:selected {
+    background: #FFFFFF;
+    color: #5C4116;
+    border-color: #E2D6B8;
+}
+QTabWidget#mainTabs > QTabBar::tab {
+    padding: 8px 22px;
+    font-size: 14px;
+    border-radius: 10px;
+    margin: 4px 6px 8px 0;
+}
+QTabWidget#mainTabs > QTabBar::tab:selected {
+    background: #FDF0C6;
+    color: #563B11;
+    border: 1px solid #E4C46B;
+}
+QLineEdit, QPlainTextEdit, QTextBrowser {
+    background: #FFFFFF;
+    border: 1px solid #DDD6C5;
+    border-radius: 10px;
+    padding: 6px 11px;
+    selection-background-color: #FCE9B0;
+    selection-color: #3E2B0D;
+}
+QLineEdit:focus, QPlainTextEdit:focus, QTextBrowser:focus {
+    border-color: #4E8B73;
+}
+QLineEdit:disabled, QPlainTextEdit:disabled {
+    background: #F2EFE6;
+    color: #8A877D;
+}
+QPushButton {
+    background: #FFFFFF;
+    color: #32302A;
+    border: 1px solid #DFD8C6;
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-weight: 500;
+}
+QPushButton:hover {
+    background: #FBF6E8;
+    border-color: #D4BE86;
+    color: #4C3612;
+}
+QPushButton:pressed {
+    background: #F5E8C2;
+    border-color: #C9AD64;
+}
+QPushButton:checked {
+    background: #FDF0C4;
+    border-color: #DAB658;
+    color: #5E4212;
+    font-weight: 600;
+}
+QPushButton:disabled {
+    color: #A8A59B;
+    background: #F2EFE7;
+    border-color: #E6E1D5;
+}
+QPushButton#primary {
+    background: #EBB93E;
+    color: #4A330F;
+    border: 1px solid #DBA628;
+    font-weight: 700;
+}
+QPushButton#primary:hover {
+    background: #E2AE2D;
+    border-color: #CE991C;
+    color: #3F2B0C;
+}
+QPushButton#primary:pressed {
+    background: #D5A020;
+}
+QPushButton#primary:disabled {
+    background: #ECE8DC;
+    border-color: #E2DDD0;
+    color: #A6A398;
+}
+QPushButton#textButton {
+    border: 0;
+    background: transparent;
+    color: #4C7765;
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-weight: 600;
+}
+QPushButton#textButton:hover {
+    background: #ECF4EF;
+    color: #325C4B;
+}
+QPushButton#textButton:disabled {
+    color: #A7ADA9;
+    background: transparent;
+}
+QComboBox QAbstractItemView {
+    background: #FFFFFF;
+    border: 1px solid #DDD6C5;
+    border-radius: 8px;
+    padding: 4px;
+    selection-background-color: #FDF0C4;
+    selection-color: #4A330F;
+    outline: 0;
+}
+QSpinBox, QDoubleSpinBox, QDateEdit, QDateTimeEdit {
+    border: 1px solid #DDD6C5;
+    background: #FFFFFF;
+    border-radius: 9px;
+    padding: 6px 9px;
+    min-height: 22px;
+    selection-background-color: #FCE9B0;
+    selection-color: #3E2B0D;
+}
+QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus, QDateTimeEdit:focus {
+    border-color: #4E8B73;
+}
+QSpinBox QLineEdit, QDoubleSpinBox QLineEdit, QDateEdit QLineEdit, QDateTimeEdit QLineEdit {
+    border: 0;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+}
+QSpinBox:disabled, QDoubleSpinBox:disabled, QDateEdit:disabled, QDateTimeEdit:disabled {
+    background: #F2EFE6;
+    color: #8A877D;
+}
+QCheckBox {
+    spacing: 8px;
+    color: #33312B;
+}
+QCheckBox:disabled {
+    color: #9D9A90;
+}
+QGroupBox {
+    background: #FFFFFF;
+    border: 1px solid #E8E1D1;
+    border-radius: 14px;
+    margin-top: 12px;
+    padding: 16px 14px 12px 14px;
+    font-weight: 700;
+    color: #5A4119;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 14px;
+    top: 2px;
+    padding: 0 8px;
+    background: #F8F5EC;
+    border-radius: 5px;
+}
+QTableWidget, QListWidget {
+    background: #FFFFFF;
+    alternate-background-color: #FCFBF6;
+    border: 1px solid #E5DFD0;
+    border-radius: 12px;
+    gridline-color: #F1ECE0;
+    selection-background-color: #FDF0C4;
+    selection-color: #4A330F;
+    outline: 0;
+}
+QListWidget {
+    padding: 4px;
+}
+QListWidget::item {
+    padding: 8px 10px;
+    border-radius: 8px;
+    margin: 1px 0;
+}
+QListWidget::item:hover {
+    background: #F7F2E4;
+}
+QListWidget::item:selected {
+    background: #FDF0C4;
+    color: #543B12;
+    font-weight: 600;
+}
+QHeaderView::section {
+    background: #F4EFE2;
+    color: #65502B;
+    border: 0;
+    border-right: 1px solid #EAE3D2;
+    border-bottom: 1px solid #E5DFD0;
+    padding: 7px 10px;
+    font-weight: 600;
+    font-size: 12px;
+}
+QHeaderView::section:last {
+    border-right: 0;
+}
+QScrollArea {
+    border: 0;
+    background: transparent;
+}
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 4px 1px;
+}
+QScrollBar::handle:vertical {
+    background: #D9D1C0;
+    border-radius: 4px;
+    min-height: 28px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #BFB59F;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    height: 0;
+    background: transparent;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 8px;
+    margin: 1px 4px;
+}
+QScrollBar::handle:horizontal {
+    background: #D9D1C0;
+    border-radius: 4px;
+    min-width: 28px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #BFB59F;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    width: 0;
+    background: transparent;
+}
+QProgressBar {
+    background: #EFEAD9;
+    border: 1px solid #E2D9C4;
+    border-radius: 8px;
+    text-align: center;
+    color: #543B12;
+    font-weight: 600;
+    min-height: 20px;
+}
+QProgressBar::chunk {
+    background: #4E8B73;
+    border-radius: 7px;
+}
+QMenu {
+    background: #FFFDF7;
+    border: 1px solid #E2D9C4;
+    border-radius: 10px;
+    padding: 6px;
+}
+QMenu::item {
+    padding: 7px 24px 7px 12px;
+    border-radius: 6px;
+    color: #302E28;
+}
+QMenu::item:selected {
+    background: #FDF0C4;
+    color: #543B12;
+}
+QMenu::separator {
+    height: 1px;
+    background: #ECE5D5;
+    margin: 4px 8px;
+}
+QToolTip {
+    background: #3B352B;
+    color: #FFFDF7;
+    border: 1px solid #594F3F;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 12px;
+}
 """
+
+
+class WarmStudioStyle(QProxyStyle):
+    """Crisp antialiased vector checkboxes and combo boxes on top of Qt Fusion."""
+
+    def __init__(self):
+        super().__init__(QStyleFactory.create('Fusion'))
+
+    def sizeFromContents(self, content_type, option, size, widget=None):
+        result = super().sizeFromContents(content_type, option, size, widget)
+        if content_type == QStyle.ContentsType.CT_ComboBox:
+            result.setHeight(max(result.height(), 36))
+            result.setWidth(result.width() + 14)
+        return result
+
+    def subControlRect(self, cc, opt, sc, widget=None):
+        if cc == QStyle.ComplexControl.CC_ComboBox:
+            r = opt.rect
+            arrow_w = 26
+            if sc == QStyle.SubControl.SC_ComboBoxArrow:
+                return QRect(r.right() - arrow_w, r.top() + 1, arrow_w, max(1, r.height() - 2))
+            if sc == QStyle.SubControl.SC_ComboBoxEditField:
+                return QRect(r.left() + 10, r.top() + 2, max(1, r.width() - arrow_w - 14), max(1, r.height() - 4))
+            if sc == QStyle.SubControl.SC_ComboBoxFrame:
+                return r
+        return super().subControlRect(cc, opt, sc, widget)
+
+    def drawComplexControl(self, control, option, painter, widget=None):
+        if control == QStyle.ComplexControl.CC_ComboBox:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            rect = QRectF(option.rect).adjusted(0.75, 0.75, -0.75, -0.75)
+            enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
+            bg = QColor('#FFFFFF' if enabled else '#F2EFE6')
+            border = QColor('#4E8B73' if focused and enabled else '#C9B583' if hovered and enabled else '#DDD6C5')
+            clip = QPainterPath()
+            clip.addRoundedRect(rect, 9.0, 9.0)
+            painter.save()
+            painter.setClipPath(clip)
+            painter.fillRect(rect, bg)
+            arrow_x = rect.right() - 26.0
+            painter.fillRect(QRectF(arrow_x, rect.top(), 26.0, rect.height()),
+                             QColor('#FBF8EF' if enabled else '#ECE8DD'))
+            painter.setPen(QPen(QColor('#ECE6D8'), 1.0))
+            painter.drawLine(QPointF(arrow_x, rect.top() + 2), QPointF(arrow_x, rect.bottom() - 2))
+            painter.restore()
+            painter.setPen(QPen(border, 1.1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(clip)
+            cx = arrow_x + 13.0
+            cy = rect.center().y()
+            arrow_color = QColor('#786644' if enabled else '#B5AFA0')
+            painter.setPen(QPen(arrow_color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.drawLine(QPointF(cx - 4.0, cy - 1.8), QPointF(cx, cy + 2.4))
+            painter.drawLine(QPointF(cx, cy + 2.4), QPointF(cx + 4.0, cy - 1.8))
+            painter.restore()
+            return
+        super().drawComplexControl(control, option, painter, widget)
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        if element == QStyle.PrimitiveElement.PE_IndicatorArrowDown:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+            color = QColor('#786644' if enabled else '#B5AFA0')
+            pen = QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            cx = option.rect.center().x()
+            cy = option.rect.center().y()
+            painter.drawLine(QPointF(cx - 4.0, cy - 1.8), QPointF(cx, cy + 2.4))
+            painter.drawLine(QPointF(cx, cy + 2.4), QPointF(cx + 4.0, cy - 1.8))
+            painter.restore()
+            return
+        if element == QStyle.PrimitiveElement.PE_IndicatorCheckBox:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            r = QRectF(option.rect).adjusted(1.5, 1.5, -1.5, -1.5)
+            side = min(r.width(), r.height())
+            box = QRectF(r.center().x() - side / 2, r.center().y() - side / 2, side, side)
+            enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+            checked = bool(option.state & QStyle.StateFlag.State_On)
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            if checked:
+                fill = QColor('#4E8B73' if enabled else '#A5B9B0')
+                painter.setPen(QPen(fill, 1.4))
+                painter.setBrush(fill)
+                painter.drawRoundedRect(box, 4.2, 4.2)
+                pen = QPen(QColor('#FFFFFF'), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                x0, y0, w, h = box.x(), box.y(), box.width(), box.height()
+                painter.drawLine(QPointF(x0 + w * 0.24, y0 + h * 0.53), QPointF(x0 + w * 0.43, y0 + h * 0.72))
+                painter.drawLine(QPointF(x0 + w * 0.43, y0 + h * 0.72), QPointF(x0 + w * 0.77, y0 + h * 0.30))
+            else:
+                border = QColor('#4E8B73' if hovered and enabled else '#C4BBA6' if enabled else '#DDD8CB')
+                fill = QColor('#FFFFFF' if enabled else '#F2EFE6')
+                painter.setPen(QPen(border, 1.5))
+                painter.setBrush(fill)
+                painter.drawRoundedRect(box, 4.2, 4.2)
+            painter.restore()
+            return
+        super().drawPrimitive(element, option, painter, widget)
+
+
+def apply_theme(app):
+    """Apply the unified Warm Ivory & Honey Studio theme to a QApplication."""
+    from PySide6.QtGui import QPalette
+    app.setStyle(WarmStudioStyle())
+    palette = app.palette()
+    palette.setColor(QPalette.ColorRole.Window, QColor('#F8F5EC'))
+    palette.setColor(QPalette.ColorRole.Base, QColor('#FFFFFF'))
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor('#FCFBF6'))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor('#EBB93E'))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor('#432E0D'))
+    palette.setColor(QPalette.ColorRole.Link, QColor('#3E7B64'))
+    app.setPalette(palette)
+    app.setStyleSheet(STYLE)
+    font = QFont('Microsoft YaHei UI', 10)
+    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    app.setFont(font)
+
+
+def safe_available_geometry(widget=None, point=None):
+    screen = None
+    if point is not None:
+        screen = QApplication.screenAt(point)
+    if screen is None and widget is not None:
+        screen = widget.screen()
+    if screen is None:
+        screen = QApplication.primaryScreen()
+    if screen is None:
+        screens = QApplication.screens()
+        screen = screens[0] if screens else None
+    return screen.availableGeometry() if screen is not None else QRect(0, 0, 1280, 720)
 
 
 class Bubble(QWidget):
@@ -145,13 +625,20 @@ class Bubble(QWidget):
         self.factor=factor
         if self._style_scale==factor:return
         self._style_scale=factor
-        self.label.setStyleSheet(f"color:#665128;font-size:{max(12,min(20,round(13*factor)))}px;background:transparent;")
+        self.label.setStyleSheet(f"color:#4E3A1B;font-size:{max(12,min(20,round(13*factor)))}px;font-weight:500;background:transparent;")
         self.label.ensurePolished()
-        self.close_button.setStyleSheet(f"QPushButton{{border:0;background:transparent;color:#A68C52;font-size:{round(16*factor)}px;padding:0;}} QPushButton:hover{{color:#60471E;}}")
-        self.actions.setStyleSheet(f'QPushButton{{background:#F7EAC6;color:#665128;border:1px solid #DCC48C;border-radius:6px;padding:2px;font-size:{max(11,min(17,round(12*factor)))}px;}} QPushButton:hover{{background:#FFE19A;}}')
-        self.resizeEvent(None)
+        self.close_button.setStyleSheet(
+            f"QPushButton{{border:0;background:transparent;color:#B09A6A;font-size:{round(15*factor)}px;border-radius:{round(10*factor)}px;padding:0;}} "
+            f"QPushButton:hover{{background:#F4E8C6;color:#5A4016;}}")
+        btn_radius = max(7, round(8 * factor))
+        btn_font = max(11, min(17, round(12 * factor)))
+        self.actions.setStyleSheet(
+            f'QPushButton{{background:#FAF3DF;color:#5A421A;border:1px solid #E5D29E;border-radius:{btn_radius}px;padding:2px 6px;font-size:{btn_font}px;font-weight:500;}} '
+            f'QPushButton:hover{{background:#FCE49C;border-color:#D8B659;color:#46300E;}} '
+            f'QPushButton:pressed{{background:#F3D278;}}')
+        self.layout_contents()
 
-    def resizeEvent(self, event):
+    def layout_contents(self):
         pad=max(12,round(17*self.factor))
         header=self.header_height()
         extra=self.actions_height()+(8 if self.reminder_id else 0)
@@ -160,16 +647,19 @@ class Bubble(QWidget):
         else:
             self.label.setGeometry(pad,header,self.width()-2*pad,max(1,self.height()-header-20-extra))
         self.actions.setGeometry(pad,self.height()-18-self.actions_height(),self.width()-2*pad,self.actions_height())
-        row=max(26,round(29*self.factor));half=(self.actions.width()-5)//2
+        row=max(26,round(29*self.factor));half=(self.actions.width()-6)//2
         for button in self.action_buttons.values():button.setGeometry(0,0,self.actions.width(),row)
         for index,keys in enumerate(self.action_rows()):
             y=index*(row+5)
             if len(keys)==1:self.action_buttons[keys[0]].setGeometry(0,y,self.actions.width(),row)
             else:
                 self.action_buttons[keys[0]].setGeometry(0,y,half,row)
-                self.action_buttons[keys[1]].setGeometry(half+5,y,self.actions.width()-half-5,row)
-        side=max(24,round(21*self.factor))
-        self.close_button.setGeometry(self.width()-side-4,0,side,side)
+                self.action_buttons[keys[1]].setGeometry(half+6,y,self.actions.width()-half-6,row)
+        side=max(21,round(20*self.factor))
+        self.close_button.setGeometry(self.width()-side-5,2,side,side)
+
+    def resizeEvent(self, event):
+        self.layout_contents()
 
     def enterEvent(self,event):
         self.hovering=True;self.hover_changed.emit(True)
@@ -183,11 +673,44 @@ class Bubble(QWidget):
 
     def paintEvent(self, event):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        shape=QPainterPath();shape.addRoundedRect(QRectF(2,2,self.width()-4,self.height()-17),15,15)
-        shape.moveTo(self.width()/2-8,self.height()-16)
-        shape.lineTo(self.width()/2,self.height()-3)
-        shape.lineTo(self.width()/2+8,self.height()-16)
-        p.setPen(QPen(QColor("#E2CEA1"),1));p.setBrush(QColor("#FFFCF0"));p.drawPath(shape)
+        body_rect = QRectF(3, 2, self.width() - 6, self.height() - 18)
+        body = QPainterPath()
+        body.addRoundedRect(body_rect, 16, 16)
+        cx = self.width() / 2.0
+        bottom = body_rect.bottom()
+        tail = QPainterPath()
+        tail.addPolygon(QPolygonF([
+            QPointF(cx - 9, bottom - 2),
+            QPointF(cx, self.height() - 3),
+            QPointF(cx + 9, bottom - 2),
+        ]))
+        tail.closeSubpath()
+        unified = body.united(tail)
+        # Subtle warm drop shadow halo for depth against any desktop wallpaper.
+        p.setPen(QPen(QColor(92, 65, 22, 24), 4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(unified.translated(0, 1.2))
+        p.setPen(QPen(QColor("#E3CFA0"), 1.2))
+        p.setBrush(QColor(255, 253, 245, 248))
+        p.drawPath(unified)
+
+
+class _PetDockBar(QWidget):
+    """Frosted warm-ivory capsule dock neatly positioned beneath the cat's paws."""
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(2.0, 1.0, self.width() - 4.0, self.height() - 4.0)
+        radius = rect.height() / 2.0
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+        p.setPen(QPen(QColor(72, 50, 16, 28), 3.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path.translated(0, 1.3))
+        p.setPen(QPen(QColor("#DFC58B"), 1.2))
+        p.setBrush(QColor(255, 252, 243, 248))
+        p.drawPath(path)
 
 
 class PetWindow(QWidget):
@@ -221,6 +744,7 @@ class PetWindow(QWidget):
         self.canvas.dragged.connect(self.move_bounded)
         self.canvas.drag_finished.connect(self.finish_drag)
         self.canvas.scale_requested.connect(lambda step:self.set_scale(self.scale_percent+step*10))
+        self.dock_bg=_PetDockBar(self)
         self.chat_badge=QPushButton("聊天",self)
         self.chat_badge.setAccessibleName("快速聊天")
         self.chat_badge.setToolTip("打开迷你快聊浮窗")
@@ -235,6 +759,8 @@ class PetWindow(QWidget):
         self.badge.setAccessibleName("打开学习面板")
         self.badge.setCursor(Qt.CursorShape.PointingHandCursor)
         self.badge.clicked.connect(self.open_panel)
+        self.dock_bg.raise_()
+        for btn in (self.chat_badge,self.todo_badge,self.badge):btn.raise_()
         self.music_card=MusicCard(self);self.music_card.hide();self._music_visible=False
         self._music_state=MusicState();self._music_display=MusicVisibility()
         self.music_card.command_requested.connect(self.music_command)
@@ -256,7 +782,7 @@ class PetWindow(QWidget):
         self._watched_screens=[]
         for screen in QApplication.screens():self.watch_screen(screen)
         QApplication.instance().screenAdded.connect(self.watch_screen)
-        QApplication.instance().screenRemoved.connect(self.schedule_screen_repair)
+        QApplication.instance().screenRemoved.connect(self.unwatch_screen)
         self.dismiss_shortcut=QShortcut(QKeySequence('Escape'),self)
         self.dismiss_shortcut.activated.connect(self.dismiss_bubble)
 
@@ -320,11 +846,16 @@ class PetWindow(QWidget):
     def layout_size(self,percent):
         f=percent/100
         canvas_width,canvas_height=PetCanvas.canvas_size(f)
-        width=max(round(300*f),canvas_width+round(4*f))
+        idle=cat_animations()['idle']
+        floor_offset=round(canvas_height*idle.floor/max(1,idle.height))
+        width=max(round(316*f),canvas_width+round(4*f))
         bubble_height=self.bubble.prepare(round(294*f),f)
         canvas_y=max(0,round(3*f)+bubble_height+round(3*f)-PetCanvas.bubble_overlap(f,self._bubble_mood))
-        badge_y=canvas_y+canvas_height-round(5*f)
-        height=badge_y+round(33*f)
+        dock_pad_y=max(3,round(4*f))
+        bar_h=round(30*f)
+        dock_y=canvas_y+floor_offset+round(6*f)
+        badge_y=dock_y+dock_pad_y
+        height=dock_y+bar_h+2*dock_pad_y+2+round(4*f)
         if self._music_visible:height+=round(106*f)
         return width,height,bubble_height,canvas_y,badge_y,canvas_width,canvas_height
 
@@ -339,25 +870,43 @@ class PetWindow(QWidget):
         music_width=round(260*f)
         self.setFixedSize(width,height)
         self.bubble.setGeometry((width-bubble_width)//2,round(3*f),bubble_width,bubble_height)
+        self.bubble.layout_contents()
         self.canvas.setGeometry((width-canvas_width)//2,canvas_y,canvas_width,canvas_height)
+        dock_pad_x=max(5,round(6*f));dock_pad_y=max(3,round(4*f))
         bar_h=round(30*f);gap=max(3,round(4*f))
-        chat_w=round(58*f);todo_w=round(68*f);focus_w=round(154*f)
+        chat_w=round(60*f);todo_w=round(70*f);focus_w=round(156*f)
         total_w=chat_w+todo_w+focus_w+2*gap
-        if total_w>width-4:
-            scale=(width-4-2*gap)/max(1,chat_w+todo_w+focus_w)
+        max_inner=width-2*dock_pad_x-4
+        if total_w>max_inner:
+            scale=(max_inner-2*gap)/max(1,chat_w+todo_w+focus_w)
             chat_w=max(36,round(chat_w*scale));todo_w=max(42,round(todo_w*scale))
-            focus_w=max(64,width-4-2*gap-chat_w-todo_w)
+            focus_w=max(64,max_inner-2*gap-chat_w-todo_w)
             total_w=chat_w+todo_w+focus_w+2*gap
         left=(width-total_w)//2
+        dock_y=badge_y-dock_pad_y
+        dock_h=bar_h+2*dock_pad_y+2
+        self.dock_bg.setGeometry(left-dock_pad_x,dock_y,total_w+2*dock_pad_x,dock_h)
         self.chat_badge.setGeometry(left,badge_y,chat_w,bar_h)
         self.todo_badge.setGeometry(left+chat_w+gap,badge_y,todo_w,bar_h)
         self.badge.setGeometry(left+chat_w+todo_w+2*gap,badge_y,focus_w,bar_h)
-        self._anchor_y=badge_y+round(33*f)
-        self.music_card.setGeometry((width-music_width)//2,self._anchor_y+round(7*f),music_width,round(96*f))
+        self.dock_bg.raise_()
+        for btn in (self.chat_badge,self.todo_badge,self.badge):btn.raise_()
+        self._anchor_y=dock_y+dock_h+round(2*f)
+        self.music_card.setGeometry((width-music_width)//2,self._anchor_y+round(6*f),music_width,round(96*f))
         self.music_card.set_scale(f)
         radius=round(15*f);font_px=max(11,round(12*f))
-        pill_style=f"QPushButton{{background:#FFF8E2;color:#79591E;border:1px solid #E0C477;border-radius:{radius}px;font-size:{font_px}px;padding:0;}} QPushButton:hover{{background:#FFE8A0;}}"
-        chat_style=f"QPushButton{{background:#FFE9A3;color:#5C3E10;border:1px solid #D9B352;border-radius:{radius}px;font-size:{font_px}px;font-weight:600;padding:0;}} QPushButton:hover{{background:#FFD96E;}}"
+        pill_style=(
+            f"QPushButton{{background:#FFFDF7;color:#5A4117;border:1px solid #E7D6AC;"
+            f"border-radius:{radius}px;font-size:{font_px}px;font-weight:500;padding:0px 4px;margin:0px;}} "
+            f"QPushButton:hover{{background:#FDF0C4;border-color:#D7B355;color:#47310D;}} "
+            f"QPushButton:pressed{{background:#F6DF98;}}"
+        )
+        chat_style=(
+            f"QPushButton{{background:#F1C44E;color:#4A330F;border:1px solid #DDA92B;"
+            f"border-radius:{radius}px;font-size:{font_px}px;font-weight:700;padding:0px 4px;margin:0px;}} "
+            f"QPushButton:hover{{background:#E7B537;border-color:#CF9B1E;}} "
+            f"QPushButton:pressed{{background:#DAA525;}}"
+        )
         self.chat_badge.setStyleSheet(chat_style)
         self.todo_badge.setStyleSheet(pill_style)
         self.badge.setStyleSheet(pill_style)
@@ -365,7 +914,7 @@ class PetWindow(QWidget):
         if anchor is not None:self.move_to_anchor(anchor)
 
     def set_scale(self,percent):
-        area=(self.screen() or QApplication.primaryScreen()).availableGeometry()
+        area=safe_available_geometry(self)
         percent=max(70,min(160,int(percent)))
         while percent>70:
             width,height,*_=self.layout_size(percent)
@@ -384,7 +933,7 @@ class PetWindow(QWidget):
         if visible:self.show();self.move_to_anchor(anchor)
 
     def finish_drag(self):
-        area=(QApplication.screenAt(self.geometry().center()) or self.screen()).availableGeometry()
+        area=safe_available_geometry(self,self.geometry().center())
         x,y=self.x(),self.y()
         if abs(x-area.left())<24:x=area.left()
         elif abs(x+self.width()-area.right()-1)<24:x=area.right()-self.width()+1
@@ -393,16 +942,20 @@ class PetWindow(QWidget):
         self.move(x,y);self.position_changed.emit()
 
     def move_bounded(self, point):
-        screen=QApplication.screenAt((point+QPointF(self.width()/2,self.height()/2)).toPoint()) or self.screen() or QApplication.primaryScreen()
-        area=screen.availableGeometry()
+        area=safe_available_geometry(self,(point+QPointF(self.width()/2,self.height()/2)).toPoint())
         self.move(max(area.left(),min(int(point.x()),max(area.left(),area.right()-self.width()+1))),
                   max(area.top(),min(int(point.y()),max(area.top(),area.bottom()-self.height()+1))))
 
     def watch_screen(self,screen):
-        if screen not in self._watched_screens:
+        if screen is not None and screen not in self._watched_screens:
             self._watched_screens.append(screen)
             screen.availableGeometryChanged.connect(self.schedule_screen_repair)
             screen.geometryChanged.connect(self.schedule_screen_repair)
+        self.schedule_screen_repair()
+
+    def unwatch_screen(self,screen):
+        if screen in self._watched_screens:
+            self._watched_screens.remove(screen)
         self.schedule_screen_repair()
 
     def schedule_screen_repair(self,*args):self._screen_timer.start(150)
@@ -413,7 +966,7 @@ class PetWindow(QWidget):
         self.position_changed.emit()
 
     def reset_position(self):
-        area=QApplication.primaryScreen().availableGeometry()
+        area=safe_available_geometry(self)
         self.move_bounded(QPointF(area.right()-self.width()-28,area.bottom()-self.height()-12))
         self.position_changed.emit()
 
@@ -427,19 +980,33 @@ class PetWindow(QWidget):
 class ClockFace(QWidget):
     def __init__(self):
         super().__init__()
-        self.setFixedHeight(195)
+        self.setFixedHeight(210)
         self.seconds=25*60;self.progress=0;self.caption="准备好了就开始";self.running=False
 
     def paintEvent(self,event):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        x=(self.width()-168)/2; r=QRectF(x,8,168,168)
-        p.setPen(QPen(QColor("#F0E8D0"),6));p.drawEllipse(r)
-        p.setPen(QPen(QColor("#D6A633"),6,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
-        p.drawArc(r,90*16,-int(360*16*self.progress))
-        p.setPen(QColor("#664B22"));p.setFont(QFont("Segoe UI",32,QFont.Weight.DemiBold))
-        p.drawText(QRectF(x,44,168,65),Qt.AlignmentFlag.AlignCenter,f"{self.seconds//60:02d}:{self.seconds%60:02d}")
-        p.setFont(QFont("Microsoft YaHei UI",10));p.setPen(QColor("#7C8B7B"))
-        p.drawText(QRectF(x,111,168,30),Qt.AlignmentFlag.AlignCenter,self.caption)
+        diameter = 184
+        x=(self.width()-diameter)/2; y=13; r=QRectF(x,y,diameter,diameter)
+        # Soft warm cream dial backdrop
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FCF9EF"))
+        p.drawEllipse(r.adjusted(4,4,-4,-4))
+        # Outer subtle track
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#EFE8D5"),8))
+        p.drawEllipse(r)
+        if self.progress > 0:
+            p.setPen(QPen(QColor("#E3B034"),8,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
+            p.drawArc(r,90*16,-int(360*16*self.progress))
+        p.setPen(QColor("#523A14"));p.setFont(QFont("Segoe UI",35,QFont.Weight.DemiBold))
+        p.drawText(QRectF(x,y+44,diameter,64),Qt.AlignmentFlag.AlignCenter,f"{self.seconds//60:02d}:{self.seconds%60:02d}")
+        # Subtle pill capsule behind caption
+        cap_rect = QRectF(x+32, y+118, diameter-64, 24)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#F3EFE2"))
+        p.drawRoundedRect(cap_rect, 12, 12)
+        p.setFont(QFont("Microsoft YaHei UI",9));p.setPen(QColor("#6E6B61"))
+        p.drawText(cap_rect,Qt.AlignmentFlag.AlignCenter,self.caption)
 
 
 class FocusPanel(QWidget):
@@ -461,64 +1028,93 @@ class FocusPanel(QWidget):
         self.setObjectName("panel");self.setWindowTitle("猫咪 · 陪伴中心")
         self.setWindowIcon(pet_icon());self.setMinimumSize(780,520)
         content=QWidget();content.setObjectName('panel')
-        outer=QVBoxLayout(content);outer.setContentsMargins(24,25,24,22);outer.setSpacing(14)
+        outer=QVBoxLayout(content);outer.setContentsMargins(24,20,24,20);outer.setSpacing(14)
         container=QVBoxLayout(self);container.setContentsMargins(0,0,0,0)
-        self.sections=QTabWidget();container.addWidget(self.sections)
-        study_page=QWidget();study_layout=QVBoxLayout(study_page);study_layout.setContentsMargins(0,0,0,0)
+        self.sections=QTabWidget();self.sections.setObjectName('mainTabs');container.addWidget(self.sections)
+        study_page=QWidget();study_page.setObjectName('panel')
+        study_layout=QVBoxLayout(study_page);study_layout.setContentsMargins(0,0,0,0)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True);self.scroll.setWidget(content)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet('QScrollArea{border:0;background:#FBF9F0;}')
+        self.scroll.setStyleSheet('QScrollArea{border:0;background:#F8F5EC;}')
         study_layout.addWidget(self.scroll);self.sections.addTab(study_page,'专注')
-        self.chat_page=QWidget();self.chat_layout=QVBoxLayout(self.chat_page)
+        self.chat_page=QWidget();self.chat_page.setObjectName('panel')
+        self.chat_layout=QVBoxLayout(self.chat_page);self.chat_layout.setContentsMargins(0,0,0,0)
         self.chat_placeholder=QLabel('在这里和猫咪聊天。第一次使用请先配置 DeepSeek。')
+        self.chat_placeholder.setObjectName('muted')
         self.chat_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter);self.chat_layout.addWidget(self.chat_placeholder)
         self.sections.addTab(self.chat_page,'聊天')
-        self.review_tabs=QTabWidget();self.sections.addTab(self.review_tabs,'回顾')
-        overview=QWidget();overview_layout=QVBoxLayout(overview);overview_layout.setContentsMargins(26,24,26,24)
+        review_wrap=QWidget();review_wrap.setObjectName('panel')
+        review_wrap_layout=QVBoxLayout(review_wrap);review_wrap_layout.setContentsMargins(16,12,16,12);review_wrap_layout.setSpacing(0)
+        self.review_tabs=QTabWidget();review_wrap_layout.addWidget(self.review_tabs)
+        self.sections.addTab(review_wrap,'回顾')
+        overview=QWidget();overview.setObjectName('panel')
+        overview_layout=QVBoxLayout(overview);overview_layout.setContentsMargins(12,14,12,14);overview_layout.setSpacing(14)
+        hero_card=QFrame();hero_card.setObjectName('card')
+        hero_layout=QVBoxLayout(hero_card);hero_layout.setContentsMargins(20,18,20,18);hero_layout.setSpacing(6)
+        hero_tag=QLabel('今日学习概览');hero_tag.setObjectName('muted');hero_layout.addWidget(hero_tag)
         self.review_summary=QLabel('今天还没有学习记录。');self.review_summary.setWordWrap(True)
-        self.review_summary.setObjectName('question');overview_layout.addWidget(self.review_summary)
+        self.review_summary.setStyleSheet('font-size:19px;font-weight:700;color:#5C4116;background:transparent;')
+        hero_layout.addWidget(self.review_summary);overview_layout.addWidget(hero_card)
+        items_card=QFrame();items_card.setObjectName('card')
+        items_layout=QVBoxLayout(items_card);items_layout.setContentsMargins(20,16,20,16);items_layout.setSpacing(8)
+        items_title=QLabel('近期安排与待解决');items_title.setObjectName('sectionTitle');items_layout.addWidget(items_title)
         self.review_items=QLabel('未解决问题和待办会显示在这里。');self.review_items.setWordWrap(True)
-        overview_layout.addWidget(self.review_items);overview_layout.addStretch()
-        review_buttons=QHBoxLayout()
-        records=QPushButton('查看学习记录');records.clicked.connect(self.history_requested);review_buttons.addWidget(records)
+        self.review_items.setStyleSheet('color:#49473E;line-height:1.6;background:transparent;')
+        items_layout.addWidget(self.review_items);overview_layout.addWidget(items_card)
+        review_buttons=QHBoxLayout();review_buttons.setSpacing(10)
+        records=QPushButton('查看学习记录');records.setObjectName('primary');records.clicked.connect(self.history_requested);review_buttons.addWidget(records)
         schedule=QPushButton('待办与日程');schedule.clicked.connect(self.schedule_requested);review_buttons.addWidget(schedule)
         memories=QPushButton('管理长期记忆');memories.clicked.connect(self.memory_requested);review_buttons.addWidget(memories)
-        review_buttons.addStretch();overview_layout.addLayout(review_buttons)
+        review_buttons.addStretch();overview_layout.addLayout(review_buttons);overview_layout.addStretch()
         self.review_tabs.addTab(overview,'今天')
         self.sections.currentChanged.connect(self.on_section_changed)
-        header=QHBoxLayout()
-        icon=QLabel();icon.setPixmap(pet_icon().pixmap(QSize(52,52)));header.addWidget(icon)
-        title_col=QVBoxLayout();title_col.setSpacing(1)
+
+        # Header bar
+        header=QHBoxLayout();header.setSpacing(12)
+        avatar=QLabel();avatar.setFixedSize(50,50);avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar.setPixmap(pet_icon().pixmap(QSize(42,42)))
+        avatar.setStyleSheet('background:#FFF8E2;border:1.5px solid #E6CE8A;border-radius:25px;')
+        header.addWidget(avatar)
+        title_col=QVBoxLayout();title_col.setSpacing(2)
         title=QLabel("猫咪学习搭子");title.setObjectName("title");title_col.addWidget(title)
-        sub=QLabel("你的学习搭子");sub.setObjectName("muted");title_col.addWidget(sub)
+        sub=QLabel("安静陪伴 · 专注学习与即时复盘");sub.setObjectName("muted");title_col.addWidget(sub)
         header.addLayout(title_col);header.addStretch()
+        self.recover_pet_button = QPushButton('找回桌宠')
+        self.recover_pet_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        header.addWidget(self.recover_pet_button)
         self.pet_settings=QPushButton('桌宠设置');self.pet_settings.setAccessibleName('桌宠设置')
-        self.pet_settings.setStyleSheet('QPushButton{padding:7px 9px;font-size:12px;}')
+        self.pet_settings.setCursor(Qt.CursorShape.PointingHandCursor)
         header.addWidget(self.pet_settings);outer.addLayout(header)
+
+        # Hidden compatibility entries kept for tests/legacy wiring
         self.camera_entry=QPushButton('视觉陪伴')
         self.camera_entry.setToolTip('开启本地预览、手机检测和眉部关怀；摄像头默认关闭')
         self.camera_entry.clicked.connect(self.camera_requested)
         self.history_entry=QPushButton('学习记录');self.history_entry.clicked.connect(self.history_requested)
         self.chat_entry=QPushButton('学习对话');self.chat_entry.clicked.connect(self.chat_requested)
-        entries=QHBoxLayout();entries.addWidget(self.camera_entry,1);entries.addWidget(self.history_entry,1);entries.addWidget(self.chat_entry,1)
         self.camera_entry.hide();self.history_entry.hide();self.chat_entry.hide()
-        sensing=QHBoxLayout()
-        self.microphone=QPushButton('开启叹气检测');self.microphone.setCheckable(True)
-        self.microphone.setToolTip('叹气检测只在本机处理麦克风声音；可随时关闭')
-        self.microphone.clicked.connect(self.audio_requested)
-        self.camera_setup=QPushButton('设置摄像头');self.camera_setup.clicked.connect(self.camera_requested)
-        self.camera_setup.setToolTip('可选：开启后识别是否在位，视觉分析在本机进行')
-        sensing.addWidget(self.microphone);sensing.addWidget(self.camera_setup);outer.addLayout(sensing)
-        self.sensor_status=QLabel('麦克风未开启 · 摄像头未开启')
-        self.sensor_status.setObjectName('muted');self.sensor_status.setWordWrap(True);outer.addWidget(self.sensor_status)
-        question=QLabel("这次想完成什么？");question.setObjectName("question");outer.addWidget(question)
+
+        # Two-column balanced dashboard
+        columns=QHBoxLayout();columns.setSpacing(16)
+
+        # Left column: Focus Timer Hero Card
+        timer_card=QFrame();timer_card.setObjectName('card')
+        timer_col=QVBoxLayout(timer_card);timer_col.setContentsMargins(22,18,22,18);timer_col.setSpacing(12)
+        self.clock=ClockFace();timer_col.addWidget(self.clock)
+        self.active_task=QLabel("一次只做一件事，我陪着你。");self.active_task.setWordWrap(True)
+        self.active_task.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.active_task.setStyleSheet('color:#5E5B52;font-size:13px;background:transparent;')
+        timer_col.addWidget(self.active_task)
+        question=QLabel("这次想完成什么？");question.setObjectName("question");timer_col.addWidget(question)
         self.task=QLineEdit();self.task.setPlaceholderText("比如：读完第三章，或写完一道题");self.task.setMaxLength(80)
-        self.task.returnPressed.connect(self.start_requested);outer.addWidget(self.task)
-        durations=QHBoxLayout();durations.setSpacing(7)
+        self.task.setMinimumHeight(40)
+        self.task.returnPressed.connect(self.start_requested);timer_col.addWidget(self.task)
+        durations=QHBoxLayout();durations.setSpacing(8)
         self.choices=[];self.duration_group=QButtonGroup(self)
         for minutes in (15,25,45):
             b=QPushButton(f"{minutes} 分钟");b.setCheckable(True)
-            self.duration_group.addButton(b,minutes);self.choices.append(b);durations.addWidget(b)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.duration_group.addButton(b,minutes);self.choices.append(b);durations.addWidget(b,1)
             b.clicked.connect(lambda checked=False,m=minutes:self.duration.setValue(m))
         self.duration=TimeSpinBox()
         self.duration.setRange(1,120)
@@ -529,24 +1125,55 @@ class FocusPanel(QWidget):
         self.duration.setAccessibleName('学习时长')
         self.duration.plus_button.setAccessibleName('增加学习时长')
         self.duration.minus_button.setAccessibleName('减少学习时长')
-        self.duration.setMinimumSize(104,40)
-        durations.addWidget(self.duration)
+        self.duration.setMinimumSize(112,38)
+        durations.addWidget(self.duration,1)
         self.duration.valueChanged.connect(self.sync_duration);self.sync_duration(25)
-        outer.addLayout(durations)
-        self.clock=ClockFace();outer.addWidget(self.clock)
-        self.active_task=QLabel("一次只做一件事，我陪着你。");self.active_task.setWordWrap(True)
-        self.active_task.setAlignment(Qt.AlignmentFlag.AlignCenter);outer.addWidget(self.active_task)
-        controls=QHBoxLayout()
-        self.start=QPushButton("开始专注");self.start.setObjectName("primary");self.start.setMinimumHeight(43)
+        timer_col.addLayout(durations)
+        controls=QHBoxLayout();controls.setSpacing(10)
+        self.start=QPushButton("开始专注");self.start.setObjectName("primary");self.start.setMinimumHeight(44)
+        self.start.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start.clicked.connect(self.start_requested);controls.addWidget(self.start,2)
-        self.stop=QPushButton("结束本轮");self.stop.setMinimumHeight(43);self.stop.clicked.connect(self.stop_requested)
-        controls.addWidget(self.stop,1);outer.addLayout(controls)
-        links=QHBoxLayout()
-        self.rest=QPushButton("休息 5 分钟");self.rest.setObjectName("textButton");self.rest.clicked.connect(self.rest_requested)
-        self.cheer=QPushButton("给我一点鼓励");self.cheer.setObjectName("textButton");self.cheer.clicked.connect(self.encourage)
-        links.addWidget(self.rest);links.addWidget(self.cheer);outer.addLayout(links)
+        self.stop=QPushButton("结束本轮");self.stop.setMinimumHeight(44);self.stop.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop.clicked.connect(self.stop_requested)
+        controls.addWidget(self.stop,1);timer_col.addLayout(controls)
+        links=QHBoxLayout();links.setSpacing(10)
+        self.rest=QPushButton("休息 5 分钟");self.rest.setObjectName("textButton");self.rest.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.rest.clicked.connect(self.rest_requested)
+        self.cheer=QPushButton("给我一点鼓励");self.cheer.setObjectName("textButton");self.cheer.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cheer.clicked.connect(self.encourage)
+        links.addStretch();links.addWidget(self.rest);links.addWidget(self.cheer);links.addStretch()
+        timer_col.addLayout(links)
+        columns.addWidget(timer_card,13)
+
+        # Right column: Today summary + Sensing card + Proactive Care card
+        right_col=QVBoxLayout();right_col.setSpacing(14)
+
+        sensing_card=QFrame();sensing_card.setObjectName('card')
+        sensing_layout=QVBoxLayout(sensing_card);sensing_layout.setContentsMargins(18,16,18,16);sensing_layout.setSpacing(10)
+        sensing_heading=QLabel('今日进度与本地感知');sensing_heading.setObjectName('sectionTitle')
+        sensing_layout.addWidget(sensing_heading)
+        self.summary=QLabel();self.summary.setObjectName("warmPill");self.summary.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sensing_layout.addWidget(self.summary)
+        sensing=QHBoxLayout();sensing.setSpacing(8)
+        self.microphone=QPushButton('开启叹气检测');self.microphone.setCheckable(True)
+        self.microphone.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.microphone.setToolTip('叹气检测只在本机处理麦克风声音；可随时关闭')
+        self.microphone.clicked.connect(self.audio_requested)
+        self.camera_setup=QPushButton('设置摄像头');self.camera_setup.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.camera_setup.clicked.connect(self.camera_requested)
+        self.camera_setup.setToolTip('可选：开启后识别是否在位，视觉分析在本机进行')
+        sensing.addWidget(self.microphone,1);sensing.addWidget(self.camera_setup,1);sensing_layout.addLayout(sensing)
+        self.sensor_status=QLabel('麦克风未开启 · 摄像头未开启')
+        self.sensor_status.setObjectName('statusBox');self.sensor_status.setWordWrap(True)
+        sensing_layout.addWidget(self.sensor_status)
+        right_col.addWidget(sensing_card)
+
+        care_card=QFrame();care_card.setObjectName('card')
+        care_layout=QVBoxLayout(care_card);care_layout.setContentsMargins(18,16,18,16);care_layout.setSpacing(10)
+        care_heading=QLabel('主动陪伴与提醒');care_heading.setObjectName('sectionTitle')
+        care_layout.addWidget(care_heading)
         coach_row=QHBoxLayout()
-        self.care_enabled=QCheckBox('主动关怀');self.care_enabled.setChecked(True)
+        self.care_enabled=QCheckBox('开启主动关怀');self.care_enabled.setChecked(True)
         self.care_enabled.setToolTip('开关自动休息、眉部、低头和手机关怀；摄像头与行为记录由视觉窗口单独控制。')
         self.care_interval=TimeSpinBox()
         self.care_interval.setRange(15,120)
@@ -556,29 +1183,32 @@ class FocusPanel(QWidget):
         self.care_interval.setAccessibleName('休息提醒间隔')
         self.care_interval.plus_button.setAccessibleName('增加休息提醒间隔')
         self.care_interval.minus_button.setAccessibleName('减少休息提醒间隔')
-        self.care_interval.setMinimumHeight(40)
-        coach_row.addWidget(self.care_enabled);coach_row.addWidget(self.care_interval,1);outer.addLayout(coach_row)
+        self.care_interval.setMinimumHeight(38)
+        coach_row.addWidget(self.care_enabled);coach_row.addWidget(self.care_interval,1);care_layout.addLayout(coach_row)
         self.care_interval.hide()
-        self.care_status=QLabel('连续学习从本次打开助手开始累计。');self.care_status.setObjectName('muted')
-        self.care_status.setWordWrap(True);outer.addWidget(self.care_status)
-        settings_row=QHBoxLayout()
-        self.companion_settings=QPushButton('陪伴设置')
-        self.snooze_care=QPushButton('勿扰 10 分钟')
+        self.care_status=QLabel('连续学习从本次打开助手开始累计。');self.care_status.setObjectName('statusBox')
+        self.care_status.setWordWrap(True);care_layout.addWidget(self.care_status)
+        settings_row=QHBoxLayout();settings_row.setSpacing(8)
+        self.companion_settings=QPushButton('陪伴设置');self.companion_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.snooze_care=QPushButton('勿扰 10 分钟');self.snooze_care.setCursor(Qt.CursorShape.PointingHandCursor)
         settings_row.addWidget(self.companion_settings,1);settings_row.addWidget(self.snooze_care,1)
-        outer.addLayout(settings_row)
+        care_layout.addLayout(settings_row)
+        right_col.addWidget(care_card)
+        right_col.addStretch()
+        tip=QLabel("提示：摸头或戳肚子可互动 · 拖动移动 · 滚轮缩放桌宠");tip.setObjectName("muted")
+        tip.setAlignment(Qt.AlignmentFlag.AlignCenter);right_col.addWidget(tip)
+        columns.addLayout(right_col,9)
+        outer.addLayout(columns,1)
+
         actions=QHBoxLayout();actions.setSpacing(7);self.action_buttons={}
         for key,label in [("idle","待机"),("care","关心我"),("remind","提醒我"),("encourage","为我加油")]:
             button=QPushButton(label);button.setToolTip(f"让猫咪做出{ACTION_LABELS[key]}动作")
             button.clicked.connect(lambda checked=False,k=key:self.action_requested.emit(k))
             actions.addWidget(button);self.action_buttons[key]=button
         for button in self.action_buttons.values():button.hide()
-        self.summary=QLabel();self.summary.setObjectName("muted");self.summary.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        outer.addWidget(self.summary)
-        tip=QLabel("摸头或戳肚子 · 拖动移动 · 滚轮缩放");tip.setObjectName("muted")
-        tip.setAlignment(Qt.AlignmentFlag.AlignCenter);outer.addWidget(tip)
         content.adjustSize()
-        available=QApplication.primaryScreen().availableGeometry().height()
-        self.resize(980,min(760,max(520,available-40)))
+        available=safe_available_geometry().height()
+        self.resize(980,min(720,max(560,available-48)))
 
     def on_section_changed(self,index):
         if index==1:self.chat_requested.emit()
@@ -650,8 +1280,9 @@ class Companion:
         self.audio_status='未开启' if not self.audio_enabled else ('等待开始专注' if self.audio_focus_only else '等待本地麦克风')
         self.activity_status='未开启' if not self.activity_enabled else '等待开始专注'
         self.audio_sensing=None;self.speech=None;self.companion_settings=None
-        self._audio_closing=False;self._audio_resume_at=0.
-        self._recording_personal_sigh=False
+        self._audio_closing=False;self._audio_resume_at=0.;self._quitting=False
+        self._recording_personal_sigh=False;self._recording_cancel=Event()
+        self.microphone_name = store.get('sigh_microphone', '') or ''
         self.sigh_evidence=SighEvidence();self._audio_round=None;self._memory_rest=None
         from .personal_sigh import PersonalSigh
         self.personal_sigh=PersonalSigh(store.path.parent/'personal_sigh.json')
@@ -708,6 +1339,7 @@ class Companion:
         self.pet.reminder_response.connect(self.respond_to_reminder)
         self.pet.touched.connect(self.touch)
         self.pet.open_panel.connect(self.show_panel)
+        self.panel.recover_pet_button.clicked.connect(self.recover_pet)
         self.pet.open_chat.connect(self.open_desk_chat)
         self.pet.open_quick_chat.connect(self.toggle_quick_chat)
         self.pet.open_quick_todo.connect(self.toggle_quick_todo)
@@ -721,12 +1353,12 @@ class Companion:
         self.quit_shortcut=QShortcut(QKeySequence("Ctrl+Q"),self.panel)
         self.quit_shortcut.activated.connect(self.quit)
         self.tray=None
-        if tray_enabled and QSystemTrayIcon.isSystemTrayAvailable():
+        if tray_enabled:
             self.tray=QSystemTrayIcon(pet_icon(),self.pet);self.tray.setToolTip("猫咪 · 你的学习搭子")
             self.tray.setContextMenu(self.tray_menu)
             self.tray.activated.connect(self.tray_activated)
             self.tray.show()
-        screen=QApplication.primaryScreen().availableGeometry()
+        screen=safe_available_geometry(self.pet)
         anchor=self.store.get('anchor');pos=self.store.get("position")
         if isinstance(anchor,list) and len(anchor)==2 and all(isinstance(x,(int,float)) for x in anchor):
             self.pet.move_to_anchor(QPointF(anchor[0],anchor[1]))
@@ -769,16 +1401,33 @@ class Companion:
             self.companion_settings.personal_sigh_record_requested.connect(self.record_personal_sigh)
             self.companion_settings.personal_sigh_clear_requested.connect(self.clear_personal_sigh)
             self.companion_settings.personal_sigh_recorded.connect(self.finish_personal_sigh_recording)
+            self.companion_settings.microphone_changed.connect(self.set_sigh_microphone)
             self.companion_settings.activity_changed.connect(self.set_activity_sensing)
             self.companion_settings.activity_rules_changed.connect(self.set_activity_rules)
             self.companion_settings.reading_changed.connect(self.set_read_care)
+        choice = self.companion_settings.microphone_choice
+        choice.blockSignals(True)
+        choice.clear()
+        choice.addItem('系统默认', '')
+        try:
+            import sounddevice
+            from .audio_sensing import microphone_choices
+            default = sounddevice.query_devices(kind='input')['name']
+            choice.setItemText(0, '系统默认 · ' + default)
+            for name in microphone_choices(sounddevice):
+                choice.addItem(name, name)
+        except Exception:
+            # Device enumeration is optional; the dialog must still offer system settings.
+            pass
+        if self.microphone_name and choice.findData(self.microphone_name) < 0:
+            choice.addItem(self.microphone_name + '（未连接）', self.microphone_name)
+        choice.setCurrentIndex(max(0, choice.findData(self.microphone_name)))
+        choice.blockSignals(False)
         self.companion_settings.audio.blockSignals(True)
         self.companion_settings.audio.setChecked(self.audio_enabled)
         self.companion_settings.audio.blockSignals(False)
         self.companion_settings.audio_status.setText(self.audio_status)
-        self.companion_settings.personal_sigh_status.setText(
-            f'已保存 {len(self.personal_sigh.templates)} 段个人叹气特征' if self.personal_sigh.templates
-            else '尚未导入个人叹气样本')
+        self.companion_settings.personal_sigh_status.setText(self._personal_sigh_status_text())
         self.companion_settings.activity_status.setText(self.activity_status)
         self.companion_settings.refresh_memory()
         self.companion_settings.show();self.companion_settings.raise_()
@@ -833,6 +1482,14 @@ class Companion:
         if self.audio_sensing is not None and hasattr(self.audio_sensing,'set_sensitivity'):
             self.audio_sensing.set_sensitivity(value)
 
+    def _personal_sigh_status_text(self):
+        if self.personal_sigh.templates:
+            suffix = '（256 维向量）' if self.personal_sigh.use_embedding else ''
+            return f'已保存 {len(self.personal_sigh.templates)} 段个人叹气特征{suffix}'
+        if self.personal_sigh.legacy_ignored:
+            return '个人特征已升级为 256 维向量，旧版特征已停用，请重新录制或导入叹气样本'
+        return '尚未导入个人叹气样本'
+
     def import_personal_sigh(self):
         path, _ = QFileDialog.getOpenFileName(
             self.companion_settings, '导入叹气样本', '', 'WAV 音频 (*.wav)')
@@ -843,56 +1500,113 @@ class Companion:
         except (OSError, ValueError) as error:
             QMessageBox.warning(self.companion_settings, '无法导入叹气样本', str(error))
             return
-        self.companion_settings.personal_sigh_status.setText(
-            f'已保存 {len(self.personal_sigh.templates)} 段个人叹气特征')
+        self.companion_settings.personal_sigh_status.setText(self._personal_sigh_status_text())
 
     def clear_personal_sigh(self):
         self.personal_sigh.clear()
-        self.companion_settings.personal_sigh_status.setText('尚未导入个人叹气样本')
+        self.companion_settings.personal_sigh_status.setText(self._personal_sigh_status_text())
 
     def record_personal_sigh(self):
         if self._recording_personal_sigh:
             return
         self._recording_personal_sigh=True
+        self._recording_cancel.clear()
         self.companion_settings.personal_sigh_record_button.setEnabled(False)
         self.companion_settings.personal_sigh_button.setEnabled(False)
         self.companion_settings.personal_sigh_clear_button.setEnabled(False)
-        self.companion_settings.personal_sigh_status.setText('正在录制，请自然叹气一次…')
+        self.companion_settings.microphone_choice.setEnabled(False)
+        self.companion_settings.personal_sigh_status.setText('正在打开麦克风…')
+        name = self.microphone_name
+        audio_sensing = self.audio_sensing
+        cancel = self._recording_cancel
+        settings_dialog = self.companion_settings
+        personal_sigh = self.personal_sigh
         self.update_audio()
+
+        def emit_progress(text):
+            if cancel.is_set():
+                return
+            try:
+                settings_dialog.recording_progress.emit(text)
+            except RuntimeError:
+                pass
+
+        def emit_done(payload, err):
+            if cancel.is_set():
+                return
+            try:
+                settings_dialog.personal_sigh_recorded.emit(payload, err)
+            except RuntimeError:
+                pass
 
         def capture():
             try:
-                time.sleep(0.3)
+                if audio_sensing is not None and hasattr(audio_sensing, 'wait_for_release'):
+                    audio_sensing.wait_for_release(1.5)
+                else:
+                    time.sleep(0.15)
+                if cancel.is_set():
+                    return
                 import sounddevice
-                from .audio_sensing import _input_format
+                from .audio_sensing import _input_format, microphone_index
                 from .personal_sigh import SAMPLE_RATE
-                rate, channels = _input_format(sounddevice)
-                audio = sounddevice.rec(rate * 4, samplerate=rate,
-                                        channels=channels, dtype='float32')
-                sounddevice.wait()
-                mono = audio.mean(axis=1)
-                samples = mono if rate == SAMPLE_RATE else np.interp(
-                    np.arange(SAMPLE_RATE * 4) * rate / SAMPLE_RATE,
-                    np.arange(len(mono)), mono).astype(np.float32)
-                self.companion_settings.personal_sigh_recorded.emit(samples, '')
-            except (OSError, RuntimeError, ValueError) as error:
-                self.companion_settings.personal_sigh_recorded.emit(None, str(error))
+                from .surround_sound import resample_audio
+                index = microphone_index(sounddevice, name)
+                rate, channels = _input_format(sounddevice, index)
+                device = sounddevice.query_devices(index, kind='input')['name']
+                chunks = []
+                peak = -60.0
+                with sounddevice.InputStream(device=index, samplerate=rate, channels=channels, dtype='float32') as stream:
+                    for part in range(16):
+                        if cancel.is_set():
+                            return
+                        emit_progress(
+                            f'{device} · 请自然叹气，剩余 {4 - part // 4} 秒' +
+                            (f' · 峰值 {peak:.0f} dBFS' if chunks else ''))
+                        data, overflow = stream.read((part + 1) * rate // 4 - part * rate // 4)
+                        if overflow:
+                            raise RuntimeError('录音中断，请关闭占用麦克风的程序后重试。')
+                        chunks.append(data)
+                        peak = 20 * np.log10(max(float(np.max(np.abs(data))), 1e-6))
+                if cancel.is_set():
+                    return
+                emit_progress('正在提取个人叹气特征…')
+                audio = np.concatenate(chunks)
+                mono = audio[:, np.argmax(np.mean(audio * audio, axis=0))]
+                samples = resample_audio(mono, rate, SAMPLE_RATE)
+                feature = personal_sigh.extract_sample_feature(samples)
+                emit_done(('feature', feature), '')
+            except Exception as error:
+                emit_done(None, str(error))
 
         Thread(target=capture, name='momo-personal-sigh-recording', daemon=True).start()
 
     def finish_personal_sigh_recording(self, samples, error):
         self._recording_personal_sigh=False
+        if self.companion_settings is None:
+            return
         self.companion_settings.personal_sigh_record_button.setEnabled(True)
         self.companion_settings.personal_sigh_button.setEnabled(True)
         self.companion_settings.personal_sigh_clear_button.setEnabled(True)
+        self.companion_settings.microphone_choice.setEnabled(True)
         if not error:
             try:
-                self.personal_sigh.add_samples(samples)
+                if isinstance(samples, tuple) and len(samples) == 2 and samples[0] == 'feature':
+                    self.personal_sigh.add_feature(samples[1])
+                else:
+                    self.personal_sigh.add_samples(samples)
             except (OSError, ValueError) as failure:
                 error=str(failure)
         self.companion_settings.personal_sigh_status.setText(
-            error or f'已保存 {len(self.personal_sigh.templates)} 段个人叹气特征')
+            error or self._personal_sigh_status_text())
         self.update_audio()
+
+    def set_sigh_microphone(self, name):
+        self.microphone_name = name
+        self.store.save(sigh_microphone=name)
+        if self.audio_sensing is not None:
+            self.audio_sensing.set_microphone(name)
+            self.update_audio()
 
     def set_activity_sensing(self,enabled):
         self.activity_enabled=bool(enabled);self.store.save(activity_sensing=self.activity_enabled)
@@ -1011,7 +1725,7 @@ class Companion:
         if self.audio_sensing is None:
             if not self.audio_enabled:return
             from .audio_sensing import AudioSensing
-            self.audio_sensing=AudioSensing(self.pet,personal_sigh=self.personal_sigh)
+            self.audio_sensing=AudioSensing(self.pet,personal_sigh=self.personal_sigh,microphone=self.microphone_name)
             if hasattr(self.audio_sensing,'set_sensitivity'):
                 self.audio_sensing.set_sensitivity(self.sigh_sensitivity)
             self.audio_sensing.candidate.connect(self.receive_sigh)
@@ -1162,6 +1876,9 @@ class Companion:
         self.music_action=music.addAction('自动显示音乐条');self.music_action.setCheckable(True)
         self.music_action.setChecked(self.music_enabled);self.music_action.triggered.connect(self.toggle_music)
         self.music_status=music.addAction('等待 QQ 音乐播放');self.music_status.setEnabled(False)
+        self.music_toggle = music.addAction('播放 QQ 音乐', self.toggle_music_playback)
+        self.music_toggle.setEnabled(False)
+        self.music_controller.busy_changed.connect(self.music_command_busy)
         music.addAction('重新检测 QQ 音乐',self.retry_music)
         more.addAction('陪伴设置（叹气 / 窗口感知）',self.show_companion_settings)
         more.addAction('完整聊天面板',self.open_desk_chat)
@@ -1191,7 +1908,15 @@ class Companion:
     def on_music_state(self,state):
         self.pet.set_music_state(state)
         self.music_status.setText(state.message)
-        self.music_status.setToolTip('QQ 音乐需开放 Windows 系统媒体控制。'+state.message)
+        self.music_status.setToolTip(state.message)
+        self.music_toggle.setText('暂停 QQ 音乐' if state.status == 'playing' else '播放 QQ 音乐')
+        self.music_toggle.setEnabled(state.can_toggle and not self.music_controller.busy)
+
+    def toggle_music_playback(self):
+        self.music_controller.command('toggle', self.music_controller.state.session_id)
+
+    def music_command_busy(self, busy):
+        self.music_toggle.setEnabled(self.music_controller.state.can_toggle and not busy)
 
     def toggle_music(self,enabled):
         self.music_enabled=bool(enabled);self.store.save(music_enabled=self.music_enabled)
@@ -1243,12 +1968,17 @@ class Companion:
             self.pet.canvas.set_action(key)
 
     def show_pet(self):
-        self.pet.ensure_on_screen();self.pet.show();self.pet.raise_()
+        from .virtual_desktop import bring_to_current_desktop
+        if self.pet.isMinimized():
+            self.pet.showNormal()
+        self.pet.show()
+        bring_to_current_desktop(self.pet)
+        self.pet.ensure_on_screen();self.pet.raise_()
 
     def show_panel(self):
         self.panel.sections.setCurrentIndex(0)
         if not self.panel.isVisible():
-            area=(self.pet.screen() or QApplication.primaryScreen()).availableGeometry()
+            area=safe_available_geometry(self.pet)
             target_x=self.pet.x()-self.panel.width()-18
             x=max(area.left()+16,min(target_x,area.right()-self.panel.width()-16))
             y=max(area.top()+16,min(self.pet.y()-120,area.bottom()-self.panel.height()-16))
@@ -1257,7 +1987,7 @@ class Companion:
 
     def show_center_section(self,index):
         if not self.panel.isVisible():
-            area=(self.pet.screen() or QApplication.primaryScreen()).availableGeometry()
+            area=safe_available_geometry(self.pet)
             self.panel.resize(min(980,area.width()-32),min(760,area.height()-40))
             self.panel.move(area.center()-self.panel.rect().center())
         self.panel.showNormal();self.panel.sections.setCurrentIndex(index)
@@ -1299,7 +2029,7 @@ class Companion:
             self.camera_panel.mirror.toggled.connect(lambda value:self.store.save(vision_mirror=value))
             self.camera_panel.scan()
         if not self.camera_panel.isVisible():
-            area=(self.pet.screen() or QApplication.primaryScreen()).availableGeometry()
+            area=safe_available_geometry(self.pet)
             self.camera_panel.move(area.center()-self.camera_panel.rect().center())
         self.camera_panel.showNormal();self.camera_panel.raise_();self.camera_panel.activateWindow()
 
@@ -1737,6 +2467,7 @@ class Companion:
         if self.camera_panel is not None:self.camera_panel.preview.clear()
 
     def save_position(self):
+        if self._quitting:return
         anchor=self.pet.foot_anchor()
         self.store.save(position=[self.pet.x(),self.pet.y()],anchor=[anchor.x(),anchor.y()],scale=self.pet.scale_percent)
 
@@ -1874,7 +2605,9 @@ class Companion:
         elif response=='schedule_snooze':
             self.schedule.snooze(item_id,10,self.history.clock());message='好，10 分钟后再提醒。'
         elif response=='schedule_focus':
-            if not self.apply_chat_task(item['title'],25):return False
+            if not self.apply_chat_task(item['title'],25):
+                self.feedback('请先完成或结束当前一轮，再切换到这项任务。','care')
+                return False
             self.begin();message='已开始专注：'+item['title']
         elif response=='schedule_ack':
             next_id=self.schedule.acknowledge(item_id)
@@ -1913,7 +2646,7 @@ class Companion:
             interval_seconds=self.coach.as_dict()['interval_minutes']*60,
             confused_level=estimate.confused_level,distracted_level=estimate.distracted_level)
         mood=self.companion_mood
-        if mood.action and not active and not self.pet.bubble.isVisible() and self.care_mode!='quiet':
+        if mood.action and not self.pet.bubble.isVisible() and self.care_mode!='quiet' and not self.pet.canvas._action_until:
             self.pet.canvas.set_action(mood.action)
         editable=not active and self._suspended_focus is None
         p.task.setEnabled(editable);p.duration.setEnabled(editable)
@@ -1955,9 +2688,13 @@ class Companion:
         self._update_todo_badge()
 
     def quit(self):
+        if self._quitting:return
+        self.timer.stop()
+        self._recording_cancel.set()
         self.update_coach(notify=False)
         if self.session.tick():self.account()
         self.account('exited');self.save_position()
+        self._quitting=True
         if self._suspended_focus is not None:
             self.session=self._suspended_focus;self._suspended_focus=None;self._accounted=False;self.account('exited')
         self.store.save(minutes=self.panel.duration.value(),task=self.panel.task.text())
@@ -1967,5 +2704,9 @@ class Companion:
         self.shutdown_audio()
         self.shutdown_music()
         self.summary_service.shutdown()
-        if self.history_panel is not None:self.history_panel.hide()
+        for timer in (self.pet.canvas._animation, self.pet.canvas._click_timer,
+                      self.pet._bubble_timer, self.pet._mood_timer, self.pet._screen_timer):
+            timer.stop()
+        for widget in (self.companion_settings, self.history_panel, self.panel, self.pet):
+            if widget is not None:widget.hide()
         QApplication.quit()

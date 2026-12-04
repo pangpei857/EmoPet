@@ -8,7 +8,7 @@ import wave
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from study_pet.audio_sensing import (HOP_SECONDS,WINDOW_SECONDS,SighGate,YAMNet,
+from study_pet.audio_sensing import (LiveSighDetector,
                                      acoustic_sigh_profile)
 
 
@@ -21,23 +21,22 @@ def decode(data,width,channels):
 
 
 def evaluate(path,sensitivity='balanced'):
-    results=[];gate=SighGate();model=YAMNet()
+    results=[];detector=LiveSighDetector()
     try:
         with wave.open(str(path),'rb') as wav:
             if wav.getcomptype()!='NONE' or wav.getframerate() not in (16000,44100):
                 raise ValueError('请使用 16 kHz 或 44.1 kHz 的未压缩 PCM WAV。')
-            rate=wav.getframerate();frames=round(rate*WINDOW_SECONDS);hop=round(rate*HOP_SECONDS)
+            rate=wav.getframerate();frames=round(rate*detector.model.window_seconds);hop=round(rate*detector.model.hop_seconds)
             for start in range(0,max(0,wav.getnframes()-frames+1),hop):
                 wav.setpos(start);x=decode(wav.readframes(frames),wav.getsampwidth(),wav.getnchannels())
                 cue=acoustic_sigh_profile(x,rate)
-                scores=model.scores(x,rate) if cue.breath_like else {}
                 timestamp=(start+frames)/rate
-                candidate=gate.observe(scores,timestamp,acoustic=cue,sensitivity=sensitivity)
+                candidate=detector.detect(x,rate,timestamp,sensitivity)
                 if candidate:
                     results.append({'seconds':round(timestamp,2),'score':round(candidate.score,3),
                         'rms':round(cue.rms,5),'crest_factor':round(cue.crest_factor,2),
                         'zcr':round(cue.zcr,3),'spectral_flatness':round(cue.spectral_flatness,3)})
-    finally:model.close()
+    finally:detector.model.close()
     return results
 
 

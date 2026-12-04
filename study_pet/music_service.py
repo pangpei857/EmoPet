@@ -1,10 +1,11 @@
 """Targeted GSMTC access on an asyncio worker; no global media keys."""
 import asyncio
+import logging
 from queue import Empty,Queue
 import threading
 import time
 
-from PySide6.QtCore import QObject,Signal,Slot
+from PySide6.QtCore import QObject,QTimer,Signal,Slot
 
 from .music_core import MusicState,clean_text,is_qq_music
 
@@ -17,6 +18,7 @@ class _MusicWorker:
         self.session=None;self.session_id='';self.serial=0;self.manager=None
         self.manager_tokens=[];self.session_tokens=[];self.sessions_dirty=True;self.media_dirty=True
         self.title='';self.artist='';self.last_state=None;self.media_checked=0.
+        self.native=None
 
     def start(self):self.thread.start()
 
@@ -73,7 +75,8 @@ class _MusicWorker:
         self.sessions_dirty=False
 
     def snapshot(self):
-        if self.session is None:return MusicState(message='未发现 QQ 音乐媒体会话')
+        if self.session is None:
+            return self.native.snapshot() if self.native is not None else MusicState(message='未发现 QQ 音乐媒体会话')
         info=self.session.get_playback_info();controls=info.controls
         status={4:'playing',5:'paused'}.get(int(info.playback_status),'stopped')
         toggle=bool(controls.is_play_pause_toggle_enabled or
@@ -85,14 +88,16 @@ class _MusicWorker:
     async def execute(self,request,action,token):
         ok=False;message='QQ 音乐会话已变化，请重试。'
         try:
-            if self.session is not None and token==self.session_id:
+            if self.session is None and self.native is not None and action == 'toggle':
+                ok, message = await self.native.toggle(token)
+            elif self.session is not None and token==self.session_id:
                 state=self.snapshot();method=None
                 if action=='previous' and state.can_previous:method=self.session.try_skip_previous_async
                 elif action=='next' and state.can_next:method=self.session.try_skip_next_async
                 elif action=='toggle' and state.can_toggle:
                     controls=self.session.get_playback_info().controls
                     if state.status=='playing' and controls.is_pause_enabled:method=self.session.try_pause_async
-                    elif state.status=='paused' and controls.is_play_enabled:method=self.session.try_play_async
+                    elif state.status!='playing' and controls.is_play_enabled:method=self.session.try_play_async
                     elif controls.is_play_pause_toggle_enabled:method=self.session.try_toggle_play_pause_async
                 if method is not None:
                     ok=bool(await asyncio.wait_for(method(),3.))
@@ -103,18 +108,35 @@ class _MusicWorker:
         if not self.stop_event.is_set():self.complete(request,ok,message)
         self.media_dirty=True
 
-    async def watch(self):
+    async def connect_system_media(self):
         from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager
-        self.loop=asyncio.get_running_loop();self.task=asyncio.current_task();self.wakeup=asyncio.Event()
         self.manager=await asyncio.wait_for(GlobalSystemMediaTransportControlsSessionManager.request_async(),6.)
         token=self.manager.add_sessions_changed(lambda *args:self.wake(sessions=True))
         self.manager_tokens.append((self.manager.remove_sessions_changed,token))
+
+    def release_system_media(self):
+        self.unsubscribe(self.manager_tokens)
+        self.bind(None)
+        self.manager = None
+        self.sessions_dirty = True
+
+    async def watch(self):
+        from .music_native import NativeQQMusic
+        self.loop=asyncio.get_running_loop();self.task=asyncio.current_task();self.wakeup=asyncio.Event()
+        self.native=NativeQQMusic()
         checked=0.
+        reconnect_at = 0.
         try:
             while not self.stop_event.is_set():
                 self.wakeup.clear()
                 try:
-                    if self.sessions_dirty or time.monotonic()-checked>2.:
+                    if self.manager is None and time.monotonic() >= reconnect_at:
+                        try:
+                            await self.connect_system_media()
+                        except (ImportError, OSError, RuntimeError, asyncio.TimeoutError):
+                            self.release_system_media()
+                            reconnect_at = time.monotonic() + 60
+                    if self.manager is not None and (self.sessions_dirty or time.monotonic()-checked>2.):
                         self.select_session();checked=time.monotonic()
                     if self.session is not None and (self.media_dirty or time.monotonic()-self.media_checked>5.):
                         self.media_dirty=False
@@ -127,7 +149,11 @@ class _MusicWorker:
                     self.emit(self.snapshot())
                 except asyncio.CancelledError:raise
                 except Exception:
-                    self.emit(MusicState(status='error',message='媒体会话暂不可用，正在重新检测'))
+                    if self.manager is not None:
+                        logging.warning('System media connection lost; switching to QQ window detection', exc_info=True)
+                        self.release_system_media()
+                        reconnect_at = time.monotonic() + 15
+                    self.emit(MusicState(status='connecting',message='正在重新检测 QQ 音乐'))
                     try:request,action,token=self.commands.get_nowait()
                     except Empty:pass
                     else:self.complete(request,False,'音乐信息暂不可用，请重试。')
@@ -137,11 +163,15 @@ class _MusicWorker:
         finally:
             self.unsubscribe(self.session_tokens);self.unsubscribe(self.manager_tokens)
             self.session=None;self.manager=None
+            if self.native is not None:self.native.close();self.native=None
 
     def run(self):
         try:asyncio.run(self.watch())
         except asyncio.CancelledError:pass
+        except ModuleNotFoundError:
+            self.emit(MusicState(status='error',message='缺少 Windows 媒体组件，请安装 requirements.txt 中的 winrt 依赖后重新检测 QQ 音乐'))
         except Exception:
+            logging.exception('QQ Music worker stopped')
             self.emit(MusicState(status='error',message='无法读取系统媒体会话，请重新检测 QQ 音乐'))
         finally:self.loop=None;self.task=None
 
@@ -157,6 +187,9 @@ class MusicController(QObject):
         super().__init__(parent)
         self._factory=worker_factory;self._worker=None;self._generation=0;self._request=0
         self._pending=None;self._closed=False;self.state=MusicState()
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.timeout.connect(self.retry)
         self._incoming.connect(self.receive);self._completed.connect(self.complete)
 
     def start(self):
@@ -175,6 +208,10 @@ class MusicController(QObject):
     @Slot(int,object)
     def receive(self,generation,state):
         if generation!=self._generation or self._worker is None:return
+        if state.status == 'error':
+            self._retry_timer.start(15000)
+        else:
+            self._retry_timer.stop()
         self.state=state;self.state_changed.emit(state)
 
     def command(self,action,session_id):
@@ -186,18 +223,26 @@ class MusicController(QObject):
             self._pending=None;self.busy_changed.emit(False);return False
         return True
 
+    @property
+    def busy(self):
+        return self._pending is not None
+
     @Slot(int,int,bool,str)
     def complete(self,generation,request,ok,message):
         if generation!=self._generation or request!=self._pending:return
         self._pending=None;self.busy_changed.emit(False);self.command_finished.emit(ok,message)
 
-    def stop(self):
+    def stop(self, *, emit=True):
+        self._retry_timer.stop()
         self._generation+=1;worker=self._worker;self._worker=None;self._pending=None
         if worker is not None:worker.stop()
         self.state=MusicState(message='QQ 音乐联动已关闭')
-        self.busy_changed.emit(False);self.state_changed.emit(self.state)
+        if emit:
+            self.busy_changed.emit(False);self.state_changed.emit(self.state)
 
     def retry(self):self.stop();self.start()
 
     @Slot()
-    def shutdown(self):self._closed=True;self.stop()
+    def shutdown(self):
+        if self._closed and self._worker is None:return
+        self._closed=True;self.stop(emit=False)

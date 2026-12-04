@@ -24,16 +24,22 @@ def _release(pointer):
 
 
 class PlaybackMeter:
-    def __init__(self):self._ole=None;self._initialized=False
+    def __init__(self):
+        self._ole = None
+        self._initialized = False
+        self._owns_initialization = False
 
     def start(self):
+        if self._initialized:return True
         if sys.platform!='win32':return False
         try:
             self._ole=ctypes.WinDLL('ole32')
             self._ole.CoInitializeEx.argtypes=[ctypes.c_void_p,wintypes.DWORD]
             self._ole.CoInitializeEx.restype=ctypes.c_long
             result=self._ole.CoInitializeEx(None,0)  # COINIT_MULTITHREADED
-            self._initialized=result in (0,1)
+            self._owns_initialization = result in (0, 1)
+            # RPC_E_CHANGED_MODE means COM is already usable in this thread's STA.
+            self._initialized = self._owns_initialization or result == -2147417850
             return self._initialized
         except (OSError,AttributeError):return False
 
@@ -61,7 +67,8 @@ class PlaybackMeter:
             _release(meter);_release(device);_release(enumerator)
 
     def close(self):
-        if self._initialized and self._ole is not None:self._ole.CoUninitialize()
+        if self._owns_initialization:self._ole.CoUninitialize()
+        self._owns_initialization = False
         self._initialized=False
 
 

@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import numpy as np
-from study_pet.vision import decode_phones,decode_persons,decode_yolo26,face_measurements,PhoneDetector,VisionEngine
+from study_pet.vision import decode_phones,decode_persons,decode_yolo26,enhance_low_light,face_measurements,PhoneDetector,VisionEngine
 from study_pet.perception import Box,FaceFeatures,Observation,VisionSettings
 from study_pet.vision_behavior import head_down
 
@@ -134,6 +134,15 @@ class FaceFeatureExtractionTests(unittest.TestCase):
         self.assertAlmostEqual(o.face_features[1].brow_score,.9)
         self.assertIn(('jawOpen',.9),o.face_features[1].blendshapes)
         self.assertFalse(o.brow_valid);self.assertEqual(o.brow_score,0.)
+
+    def test_low_light_enhancement_lifts_dim_frames_without_touching_bright_or_black(self):
+        dim = np.full((64, 64, 3), 26, dtype=np.uint8)
+        bright = np.full((64, 64, 3), 130, dtype=np.uint8)
+        covered = np.zeros((64, 64, 3), dtype=np.uint8)
+        boosted = enhance_low_light(dim)
+        self.assertGreater(float(boosted.mean()), 65.0)
+        self.assertIs(enhance_low_light(bright), bright)
+        self.assertIs(enhance_low_light(covered), covered)
 
 
 if __name__=='__main__':unittest.main()

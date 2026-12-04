@@ -134,7 +134,13 @@ class LongTermMemory:
                 return None
             row = conn.execute('SELECT * FROM items WHERE kind=? AND norm=?', (kind, norm)).fetchone()
             if row:
-                merged = list(dict.fromkeys(json.loads(row['source_ids']) + ids))[-20:]
+                try:
+                    existing_ids = json.loads(row['source_ids'])
+                    if not isinstance(existing_ids, list):
+                        existing_ids = []
+                except (TypeError, ValueError):
+                    existing_ids = []
+                merged = list(dict.fromkeys(existing_ids + ids))[-20:]
                 # Automatic re-extraction never reopens what the user already resolved.
                 new_status = row['status'] if source != 'user' and row['status'] in {'resolved', 'done'} else status
                 conn.execute("UPDATE items SET hits=hits+1, updated_at=?, source_ids=?, status=?, topic=CASE WHEN ?!='' THEN ? ELSE topic END WHERE id=?",
@@ -175,15 +181,15 @@ class LongTermMemory:
             return False
 
         def apply(conn):
-            changed = conn.execute('UPDATE items SET content=?, norm=?, updated_at=? WHERE id=?',
-                                   (content, _normalize(content), self._stamp(), identifier)).rowcount == 1
+            try:
+                changed = conn.execute('UPDATE items SET content=?, norm=?, updated_at=? WHERE id=?',
+                                       (content, _normalize(content), self._stamp(), identifier)).rowcount == 1
+            except sqlite3.IntegrityError:
+                return False
             if changed:
                 conn.execute('UPDATE items_fts SET content=? WHERE item_id=?', (content, identifier))
             return changed
-        try:
-            return self._run(apply, False, write=True)
-        except sqlite3.IntegrityError:
-            return False
+        return self._run(apply, False, write=True)
 
     def forget(self, identifier):
         def apply(conn):
@@ -216,7 +222,11 @@ class LongTermMemory:
     def _row(row):
         item = dict(row)
         item.pop('norm', None)
-        item['source_ids'] = json.loads(item['source_ids'])
+        try:
+            parsed = json.loads(item['source_ids'])
+            item['source_ids'] = parsed if isinstance(parsed, list) else []
+        except (TypeError, ValueError):
+            item['source_ids'] = []
         return item
 
     def item(self, identifier):
@@ -237,7 +247,10 @@ class LongTermMemory:
                                         (expression,)):
                     scores[row['item_id']] = scores.get(row['item_id'], 0.) + (-row['rank'] + 1.)
             for term in short_terms:
-                pattern = '%' + term.replace('%', '').replace('_', '') + '%'
+                cleaned = term.replace('%', '').replace('_', '')
+                if not cleaned:
+                    continue
+                pattern = '%' + cleaned + '%'
                 for row in conn.execute('SELECT id FROM items WHERE content LIKE ? OR topic LIKE ? LIMIT 60', (pattern, pattern)):
                     scores[row['id']] = scores.get(row['id'], 0.) + .6
             if not scores:
@@ -317,8 +330,9 @@ class LongTermMemory:
         if kind not in KINDS or not self.enabled:
             return None
         key = _normalize(old_pattern)
+        target_status = _DEFAULT_STATUS.get(kind, 'active')
         if len(key) >= 2:
-            for item in self.items(kind, 'active', 50):
+            for item in self.items(kind, target_status, 50):
                 item_norm = _normalize(item['content'])
                 if key == item_norm or key in item_norm or item_norm in key:
                     self.forget(item['id'])

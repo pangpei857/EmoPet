@@ -77,15 +77,17 @@ class ChatPanel(QWidget):
         self._speech_action=None
         self.config=ChatConfig.from_dict(store.get('chat',{}))
         self.vault=KeyVault(store.path.parent);self.chats=ChatStore(store.path.parent)
+        self._has_key_cache=None
         self.client=ChatClient(self);self.conversation_id=None;self._turns=[];self._turn_id=None
         self._answer='';self._testing=False;self._purpose='chat';self._plan_id=None;self._plan=None
         self.setObjectName('panel');self.setWindowTitle('猫咪 · 学习对话');self.resize(1040,750);self.setMinimumSize(760,520)
-        outer=QVBoxLayout(self);outer.setContentsMargins(22,20,22,18);outer.setSpacing(10)
+        outer=QVBoxLayout(self);outer.setContentsMargins(18,14,18,14);outer.setSpacing(10)
         header=QHBoxLayout();title=QLabel('和猫咪聊聊');title.setObjectName('title');header.addWidget(title);header.addStretch()
-        self.model_badge=QLabel('DeepSeek · '+self.config.model);self.model_badge.setTextFormat(Qt.TextFormat.PlainText);header.addWidget(self.model_badge);outer.addLayout(header)
+        self.model_badge=QLabel('DeepSeek · '+self.config.model);self.model_badge.setObjectName('pillBadge');self.model_badge.setTextFormat(Qt.TextFormat.PlainText);header.addWidget(self.model_badge);outer.addLayout(header)
         self.tabs=QTabWidget();outer.addWidget(self.tabs,1)
         self._build_chat();self._build_plan();self._build_config()
         self.status=QLabel('日常聊天可在“模型配置”连接 DeepSeek。')
+        self.status.setObjectName('muted')
         self.status.setWordWrap(True);self.status.setTextFormat(Qt.TextFormat.PlainText);outer.addWidget(self.status)
         self.speech.state_changed.connect(self.on_speech_state)
         self.speech.recognized.connect(self.insert_recognized_text)
@@ -93,6 +95,8 @@ class ChatPanel(QWidget):
         self.tabs.currentChanged.connect(self.on_tab_changed)
         self.render_timer=QTimer(self);self.render_timer.setSingleShot(True);self.render_timer.timeout.connect(self.render)
         self.save_timer=QTimer(self);self.save_timer.setInterval(1000);self.save_timer.timeout.connect(self.save_partial)
+        self._context_debounce=QTimer(self);self._context_debounce.setSingleShot(True);self._context_debounce.setInterval(350)
+        self._context_debounce.timeout.connect(self.update_context_label)
         self.client.chunk.connect(self.on_chunk);self.client.thinking.connect(self._on_thinking)
         self.client.tool_calls_ready.connect(self.on_tool_calls)
         self.client.completed.connect(self.on_complete);self.client.failed.connect(self.on_error);self.client.stopped.connect(self.on_stopped)
@@ -101,25 +105,32 @@ class ChatPanel(QWidget):
         if conversations:self.load_conversation(conversations[0]['id'])
         else:self.render()
         self.update_config_status();self.update_buttons()
-        self.context_timer=QTimer(self);self.context_timer.setInterval(1000);self.context_timer.timeout.connect(self.update_context_label)
+        self.context_timer=QTimer(self);self.context_timer.setInterval(2000);self.context_timer.timeout.connect(self.update_context_label)
 
     def _build_chat(self):
-        page=QWidget();layout=QHBoxLayout(page);layout.setContentsMargins(8,10,8,6)
-        sidebar=QVBoxLayout();self.new_button=QPushButton('新对话');self.new_button.clicked.connect(self.new_conversation);sidebar.addWidget(self.new_button)
-        self.conversations=QListWidget();self.conversations.setMaximumWidth(195);self.conversations.setMinimumWidth(150)
+        page=QWidget();layout=QHBoxLayout(page);layout.setContentsMargins(6,10,6,6);layout.setSpacing(12)
+        sidebar_card=QFrame();sidebar_card.setObjectName('card');sidebar_card.setMaximumWidth(214);sidebar_card.setMinimumWidth(168)
+        sidebar=QVBoxLayout(sidebar_card);sidebar.setContentsMargins(10,10,10,10);sidebar.setSpacing(8)
+        self.new_button=QPushButton('＋ 新对话');self.new_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_button.clicked.connect(self.new_conversation);sidebar.addWidget(self.new_button)
+        self.conversations=QListWidget()
+        self.conversations.setStyleSheet('QListWidget{border:0;background:transparent;padding:0;}')
         self.conversations.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.conversations.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.conversations.currentItemChanged.connect(self.select_conversation);sidebar.addWidget(self.conversations,1);layout.addLayout(sidebar)
-        main=QVBoxLayout();self.transcript=QTextBrowser();self.transcript.setOpenLinks(False);self.transcript.setOpenExternalLinks(False)
-        self.transcript.setMinimumHeight(120);main.addWidget(self.transcript,1)
+        self.conversations.currentItemChanged.connect(self.select_conversation);sidebar.addWidget(self.conversations,1);layout.addWidget(sidebar_card)
+        main=QVBoxLayout();main.setSpacing(8)
+        self.transcript=QTextBrowser();self.transcript.setOpenLinks(False);self.transcript.setOpenExternalLinks(False)
+        self.transcript.setMinimumHeight(140);main.addWidget(self.transcript,1)
         self.context_check=QCheckBox('附带当前学习任务和计时状态');self.context_check.setChecked(self.config.include_context)
         self.context_check.toggled.connect(self.save_context_choice)
         self.context_toggle=QPushButton('随消息附带的内容 ▸')
+        self.context_toggle.setObjectName('textButton')
         self.context_toggle.setCheckable(True)
+        self.context_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.context_toggle.setToolTip('查看或调整本次发给 DeepSeek 的任务、偏好和记忆')
         main.addWidget(self.context_toggle,0,Qt.AlignmentFlag.AlignLeft)
-        details=QWidget();details_layout=QVBoxLayout(details)
-        details_layout.setContentsMargins(0,0,0,0)
+        details=QFrame();details.setObjectName('softCard');details_layout=QVBoxLayout(details)
+        details_layout.setContentsMargins(12,8,12,8);details_layout.setSpacing(6)
         context_row=QHBoxLayout();context_row.addWidget(self.context_check)
         self.memory_check=QCheckBox('本次附带陪伴偏好')
         self.memory_check.setEnabled(False)
@@ -143,46 +154,54 @@ class ChatPanel(QWidget):
         self.action_area=QWidget();self.action_layout=QHBoxLayout(self.action_area)
         self.action_layout.setContentsMargins(0,0,0,0);self.action_area.hide();main.addWidget(self.action_area)
         self.context_label=QLabel('');self.context_label.setObjectName('muted');self.context_label.setWordWrap(True);details_layout.addWidget(self.context_label)
-        quick=QHBoxLayout();self.quick_buttons=[]
+        quick=QHBoxLayout();quick.setSpacing(8);self.quick_buttons=[]
         for title,prompt,purpose in [('拆分当前任务','请把我的学习目标拆成可执行的小步骤。','plan'),
             ('给我一个提示','我在当前学习任务上卡住了，请先给我一个思路提示。','chat'),
             ('我有点累了','我有点学不下去了，请结合当前任务帮我找到一个更轻松的下一步。','chat')]:
-            button=QPushButton(title);button.clicked.connect(lambda checked=False,t=prompt,p=purpose:self.prepare_prompt(t,p))
+            button=QPushButton(title);button.setObjectName('chip');button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda checked=False,t=prompt,p=purpose:self.prepare_prompt(t,p))
             quick.addWidget(button);self.quick_buttons.append(button)
+        quick.addStretch()
         main.addLayout(quick)
         self.composer=ChatComposer('聊两句，或说“明天下午三点提醒我开组会”。Enter 发送，Shift+Enter 换行。')
-        self.composer.setMinimumHeight(75);self.composer.setMaximumHeight(115);self.composer.textChanged.connect(self.update_buttons)
+        self.composer.setMinimumHeight(74);self.composer.setMaximumHeight(112);self.composer.textChanged.connect(self._on_composer_changed)
         self.composer.send_requested.connect(self.send)
         main.addWidget(self.composer)
-        voice_row=QHBoxLayout()
+        voice_row=QHBoxLayout();voice_row.setSpacing(8)
         self.dictate_button=QPushButton('开始语音输入')
+        self.dictate_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dictate_button.setToolTip('点击开始，再点击结束。Windows 在本机识别中文，文字可编辑，点击发送后才使用模型。')
         self.dictate_button.clicked.connect(self.toggle_dictation);voice_row.addWidget(self.dictate_button)
         self.cancel_dictation_button=QPushButton('放弃语音')
         self.cancel_dictation_button.clicked.connect(self.cancel_dictation);self.cancel_dictation_button.hide()
         voice_row.addWidget(self.cancel_dictation_button)
         self.read_button=QPushButton('朗读回复')
+        self.read_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.read_button.setToolTip('使用 Windows 本机语音朗读当前对话中最近一条完整回复。')
         self.read_button.clicked.connect(self.toggle_read_aloud);voice_row.addWidget(self.read_button)
         self.auto_read=QCheckBox('自动朗读回复')
         self.auto_read.setChecked(self.store.get('chat_auto_read',False) is True)
         self.auto_read.toggled.connect(self.save_auto_read_choice);voice_row.addWidget(self.auto_read)
         voice_row.addStretch();main.addLayout(voice_row)
-        send_row=QHBoxLayout();self.purpose=QComboBox();self.purpose.addItem('学习交流','chat');self.purpose.addItem('拆解任务','plan')
+        send_row=QHBoxLayout();send_row.setSpacing(8);self.purpose=QComboBox();self.purpose.addItem('学习交流','chat');self.purpose.addItem('拆解任务','plan')
         send_row.addWidget(self.purpose);self.counter=QLabel('0 / 6000');self.counter.setObjectName('muted');send_row.addWidget(self.counter);send_row.addStretch()
         self.stop_button=QPushButton('停止生成');self.stop_button.clicked.connect(self.client.stop);send_row.addWidget(self.stop_button)
-        self.send_button=QPushButton('发送');self.send_button.setObjectName('primary');self.send_button.clicked.connect(self.send);send_row.addWidget(self.send_button)
+        self.send_button=QPushButton('发送');self.send_button.setObjectName('primary');self.send_button.setMinimumWidth(84);self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.send_button.clicked.connect(self.send);send_row.addWidget(self.send_button)
         main.addLayout(send_row);layout.addLayout(main,1);self.tabs.addTab(page,'对话')
         self.send_shortcut=QShortcut(QKeySequence('Ctrl+Return'),self.composer)
         self.send_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.send_shortcut.activated.connect(self.send)
 
     def _build_plan(self):
-        page=QWidget();layout=QVBoxLayout(page)
+        page=QWidget();layout=QVBoxLayout(page);layout.setContentsMargins(6,10,6,6);layout.setSpacing(10)
         self.plan_summary=QLabel('在聊天中选择“拆解任务”，把学习目标变成可执行的小步骤。')
+        self.plan_summary.setObjectName('statusBox')
         self.plan_summary.setWordWrap(True);self.plan_summary.setTextFormat(Qt.TextFormat.PlainText);layout.addWidget(self.plan_summary)
         self.steps=QTableWidget(0,2);self.steps.setHorizontalHeaderLabels(['学习步骤（可修改）','预计分钟'])
         self.steps.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        self.steps.verticalHeader().hide()
+        self.steps.setAlternatingRowColors(True)
         self.steps.setColumnWidth(1,130);self.steps.verticalHeader().setDefaultSectionSize(46)
         self.steps.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.steps.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -195,29 +214,31 @@ class ChatPanel(QWidget):
 
     def _build_config(self):
         scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        page=QWidget();page.setObjectName('panel');layout=QVBoxLayout(page);layout.setContentsMargins(20,20,20,20);layout.setSpacing(14)
-        info=QLabel('DeepSeek文字对话。发送时会将本轮对话及勾选的学习状态交给配置的模型服务；对话历史保存在本机。')
-        info.setWordWrap(True);layout.addWidget(info)
-        self.config_fields=QWidget();form=QFormLayout(self.config_fields);form.setSpacing(12)
-        self.base_edit=QLineEdit(self.config.base_url);self.base_edit.setMinimumHeight(40);self.base_edit.setMaxLength(1000)
+        page=QWidget();page.setObjectName('panel');layout=QVBoxLayout(page);layout.setContentsMargins(8,12,8,12);layout.setSpacing(14)
+        card=QFrame();card.setObjectName('card');card_layout=QVBoxLayout(card);card_layout.setContentsMargins(20,18,20,18);card_layout.setSpacing(12)
+        info=QLabel('DeepSeek 文字对话。发送时会将本轮对话及勾选的学习状态交给配置的模型服务；对话历史保存在本机。')
+        info.setObjectName('muted');info.setWordWrap(True);card_layout.addWidget(info)
+        self.config_fields=QWidget();form=QFormLayout(self.config_fields);form.setContentsMargins(0,4,0,4);form.setSpacing(12)
+        self.base_edit=QLineEdit(self.config.base_url);self.base_edit.setMinimumHeight(38);self.base_edit.setMaxLength(1000)
         self.model_edit=QComboBox();self.model_edit.setEditable(True);self.model_edit.addItems(['deepseek-flash','deepseek-v4-pro'])
         self.model_edit.setCurrentText(self.config.model);self.model_edit.setMinimumHeight(36)
         self.model_edit.lineEdit().setMaxLength(120)
-        self.key_edit=QLineEdit();self.key_edit.setEchoMode(QLineEdit.EchoMode.Password);self.key_edit.setMinimumHeight(40);self.key_edit.setMaxLength(1000)
-        self.key_edit.setPlaceholderText('填写你自己的DeepSeek API Key')
+        self.key_edit=QLineEdit();self.key_edit.setEchoMode(QLineEdit.EchoMode.Password);self.key_edit.setMinimumHeight(38);self.key_edit.setMaxLength(1000)
+        self.key_edit.setPlaceholderText('填写你自己的 DeepSeek API Key')
         self.show_key=QCheckBox('显示本次输入的密钥');self.show_key.toggled.connect(lambda checked:self.key_edit.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
         self.thinking_check=QCheckBox('启用深度思考');self.thinking_check.setChecked(self.config.thinking)
         form.addRow('服务地址',self.base_edit);form.addRow('模型名称',self.model_edit);form.addRow('API Key',self.key_edit)
-        form.addRow('',self.show_key);form.addRow('',self.thinking_check);layout.addWidget(self.config_fields)
-        self.key_status=QLabel('');self.key_status.setWordWrap(True);layout.addWidget(self.key_status)
-        buttons=QHBoxLayout();self.save_config_button=QPushButton('保存配置');self.save_config_button.clicked.connect(self.save_config)
+        form.addRow('',self.show_key);form.addRow('',self.thinking_check);card_layout.addWidget(self.config_fields)
+        self.key_status=QLabel('');self.key_status.setObjectName('statusBox');self.key_status.setWordWrap(True);card_layout.addWidget(self.key_status)
+        buttons=QHBoxLayout();buttons.setSpacing(8);self.save_config_button=QPushButton('保存配置');self.save_config_button.clicked.connect(self.save_config)
         self.test_button=QPushButton('保存并测试连接');self.test_button.setObjectName('primary');self.test_button.clicked.connect(self.test_connection)
         self.remove_key=QPushButton('移除已保存密钥');self.remove_key.clicked.connect(self.remove_saved_key)
-        buttons.addWidget(self.save_config_button);buttons.addWidget(self.test_button);buttons.addWidget(self.remove_key);layout.addLayout(buttons)
-        note=QLabel('密钥使用Windows本机加密保存，换电脑后需要重新填写。连接测试只发送一条短消息，不附带学习任务或历史。')
-        note.setWordWrap(True);note.setObjectName('muted');layout.addWidget(note)
-        link=QLabel('<a href="https://platform.deepseek.com/api_keys">打开DeepSeek控制台获取API Key</a>')
-        link.setOpenExternalLinks(True);layout.addWidget(link);layout.addStretch();scroll.setWidget(page);self.tabs.addTab(scroll,'模型配置')
+        buttons.addWidget(self.save_config_button);buttons.addWidget(self.test_button);buttons.addWidget(self.remove_key);buttons.addStretch();card_layout.addLayout(buttons)
+        note=QLabel('密钥使用 Windows 本机加密保存，换电脑后需要重新填写。连接测试只发送一条短消息，不附带学习任务或历史。')
+        note.setWordWrap(True);note.setObjectName('muted');card_layout.addWidget(note)
+        link=QLabel('<a href="https://platform.deepseek.com/api_keys">打开 DeepSeek 控制台获取 API Key →</a>')
+        link.setOpenExternalLinks(True);card_layout.addWidget(link)
+        layout.addWidget(card);layout.addStretch();scroll.setWidget(page);self.tabs.addTab(scroll,'模型配置')
         self.base_edit.textChanged.connect(self.update_config_status)
 
     def save_context_choice(self,checked):
@@ -366,28 +387,35 @@ class ChatPanel(QWidget):
         self.status.setText('DeepSeek正在思考…');self.state_changed.emit()
 
     def has_api_key(self):
-        try:return bool(self.vault.load(self.config.base_url))
-        except ValueError:return False
+        url=self.config.base_url
+        if self._has_key_cache is not None and self._has_key_cache[0]==url:
+            return self._has_key_cache[1]
+        try:present=bool(self.vault.load(url))
+        except ValueError:present=False
+        self._has_key_cache=(url,present)
+        return present
 
     def update_config_status(self,*args):
+        self._has_key_cache=None
         try:present=bool(self.vault.load(self.base_edit.text()))
         except ValueError:present=False
-        self.key_status.setText(self.vault.error or ('已保存此服务的加密密钥；留空则保留。' if present else '尚未保存此服务的API Key。'))
-        self.key_edit.setPlaceholderText('已保存，留空则保留原密钥' if present else '填写你自己的DeepSeek API Key')
+        self.key_status.setText(self.vault.error or ('已保存此服务的加密密钥；留空则保留。' if present else '尚未保存此服务的 API Key。'))
+        self.key_edit.setPlaceholderText('已保存，留空则保留原密钥' if present else '填写你自己的 DeepSeek API Key')
 
     def save_config(self):
         try:
             config=ChatConfig(self.base_edit.text().strip(),self.model_edit.currentText().strip(),self.thinking_check.isChecked(),self.context_check.isChecked())
             config.validate()
             if self.key_edit.text().strip():self.vault.save(self.key_edit.text(),config.base_url)
-            self.config=config;self.store.save(chat=config.as_dict());self.key_edit.clear();self.show_key.setChecked(False)
+            self.config=config;self._has_key_cache=None
+            self.store.save(chat=config.as_dict());self.key_edit.clear();self.show_key.setChecked(False)
             self.model_badge.setText('DeepSeek · '+config.model);self.update_config_status()
             self.status.setText('模型配置已保存。');self.state_changed.emit();return True
         except (OSError,ValueError):
             self.status.setText('配置无法保存，请检查服务地址、模型名称、密钥与本地目录权限。');self.state_changed.emit();return False
 
     def remove_saved_key(self):
-        try:self.vault.remove();self.key_edit.clear();self.update_config_status();self.status.setText('已移除本机保存的密钥。');self.state_changed.emit()
+        try:self.vault.remove();self._has_key_cache=None;self.key_edit.clear();self.update_config_status();self.status.setText('已移除本机保存的密钥。');self.state_changed.emit()
         except OSError:self.status.setText('无法移除密钥，请检查本地目录权限。')
 
     def test_connection(self):
@@ -527,6 +555,19 @@ class ChatPanel(QWidget):
         self.state_changed.emit()
         return True
 
+    def _on_composer_changed(self):
+        if not hasattr(self,'send_button'):return
+        busy=self.client.busy;length=len(self.composer.toPlainText().strip())
+        capturing=self._speech_action=='capture'
+        self.counter.setText(f'{length} / {MAX_INPUT}')
+        self.send_button.setEnabled(not busy and not capturing and 0<length<=MAX_INPUT)
+        if not self._memory_user_override:
+            self.long_memory_check.setChecked(self.memory_auto_check.isChecked())
+        if not self._support_memory_user_override:
+            self.memory_check.setChecked(True)
+        if self.isVisible():
+            self._context_debounce.start()
+
     def update_buttons(self):
         if not hasattr(self,'send_button'):return
         busy=self.client.busy;length=len(self.composer.toPlainText().strip())
@@ -571,9 +612,11 @@ class ChatPanel(QWidget):
         self._tool_round+=1
         tool_messages=[]
         summaries=[]
+        round_tools=[]
         for call in calls[:6]:
             fn=call.get('function') or {}
             tool_name=fn.get('name','')
+            round_tools.append(tool_name)
             self._turn_tool_names.append(tool_name)
             outcome=self.tool_executor(tool_name,fn.get('arguments','{}'))
             if outcome.get('receipt'):
@@ -586,7 +629,7 @@ class ChatPanel(QWidget):
                 'tool_call_id':call.get('id','call_0'),
                 'content':json.dumps(payload,ensure_ascii=False),
             })
-        if 'update_persona' in self._turn_tool_names and self._tool_messages:
+        if 'update_persona' in round_tools and self._tool_messages:
             updated_persona=self.persona_context()
             if isinstance(updated_persona,str) and updated_persona.strip():
                 self._tool_messages[0]['content']=(
@@ -603,12 +646,12 @@ class ChatPanel(QWidget):
             self.on_complete(fallback,'stop');return
         self._answer=''
         self.status.setText('已执行桌宠操作，正在整理回复…')
-        self.render();self.update_buttons()
         try:
             next_tools=CHAT_TOOLS if self._tool_round<2 else None
             self.client.start(self.config,self._active_key,self._tool_messages,'chat',tools=next_tools)
         except ValueError as error:
-            self.on_error(str(error))
+            self.on_error(str(error));return
+        self.render();self.update_buttons()
 
     def on_complete(self,answer,reason):
         if self._testing:
@@ -634,7 +677,11 @@ class ChatPanel(QWidget):
                     if ' ' not in target:
                         target=target+' 09:00'
                         action={**action,'due_at':target} if action['type']=='add_todo' else {**action,'start_at':target}
-                    if datetime.fromisoformat(target).replace(tzinfo=LOCAL_ZONE)>self.clock():
+                    try:
+                        parsed_target = datetime.fromisoformat(target).replace(tzinfo=LOCAL_ZONE)
+                    except (ValueError, TypeError):
+                        continue
+                    if parsed_target > self.clock():
                         outcome=self.auto_schedule(action)
                         if isinstance(outcome,dict):
                             msg=str(outcome.get('message',''))
@@ -681,7 +728,8 @@ class ChatPanel(QWidget):
 
     def transcript_html(self,*,compact=False):
         pieces=[]
-        pad='8' if compact else '10'
+        pad='9' if compact else '12'
+        font_sz='13px' if compact else '13.5px'
         for turn in self._turns:
             answer=self._answer if turn['id']==self._turn_id else turn['answer'];state='pending' if turn['id']==self._turn_id else turn['status']
             if turn['purpose']=='plan':
@@ -693,17 +741,37 @@ class ChatPanel(QWidget):
             if not answer:answer='正在等待回答…' if state=='pending' else '没有收到回答。'
             if state=='stopped':answer+='\n［已停止］'
             elif state=='error':answer+='\n［'+turn.get('error','生成失败')+'］'
-            for role,text,color in [('你',turn['user_text'],'#F9EDC9'),('猫咪',answer,'#EEF3EC')]:
+            for role,text,bg,accent,role_color,text_color in [
+                ('你',turn['user_text'],'#FDF4DA','#E4B337','#8A641E','#3D2E14'),
+                ('猫咪',answer,'#F1F7F4','#4E8B73','#396D59','#25332D'),
+            ]:
                 escaped=html.escape(text).replace('\n','<br>')
-                pieces.append(f'<p style="color:#79591E;font-weight:600;margin:4px 0 2px 0">{role}</p><table width="100%" bgcolor="{color}" cellpadding="{pad}"><tr><td>{escaped}</td></tr></table>')
+                pieces.append(
+                    f'<table width="100%" cellspacing="0" cellpadding="0" style="margin-bottom:10px;">'
+                    f'<tr><td width="4" bgcolor="{accent}"></td>'
+                    f'<td bgcolor="{bg}" style="padding:{pad}px {int(pad)+2}px;color:{text_color};font-size:{font_sz};line-height:1.55;">'
+                    f'<div style="color:{role_color};font-size:11px;font-weight:700;margin-bottom:4px;">{role}</div>'
+                    f'<div>{escaped}</div></td></tr></table>'
+                )
         if not pieces:
             if compact:
-                return ('<p style="color:#71501D;font-weight:600;margin-top:8px">想聊点什么？</p>'
-                        '<p style="color:#66756F">随手打字回车就能聊，也可以直接说：<br>'
-                        '· 明天下午三点提醒我开组会<br>'
-                        '· 记住我喜欢简短直接的回答<br>'
-                        '· 明天有什么安排？</p>')
-            pieces=['<p>可以问我问题，也可以说“记住我喜欢先听结论”或“明天下午三点提醒我开组会”。</p>']
+                return (
+                    '<div style="padding:12px 10px;">'
+                    '<p style="color:#5B4117;font-size:14px;font-weight:700;margin:0 0 8px 0;">想聊点什么？</p>'
+                    '<p style="color:#6F6C62;font-size:12.5px;line-height:1.7;margin:0;">随手打字回车就能聊，也可以直接说：<br>'
+                    '· 明天下午三点提醒我开组会<br>'
+                    '· 记住我喜欢简短直接的回答<br>'
+                    '· 明天有什么安排？</p></div>'
+                )
+            return (
+                '<div style="padding:20px 18px;">'
+                '<p style="color:#5B4117;font-size:15px;font-weight:700;margin:0 0 8px 0;">随时可以和猫咪聊聊</p>'
+                '<p style="color:#6F6C62;font-size:13px;line-height:1.8;margin:0;">'
+                '你可以直接问学习上的问题，或者试试这些口令：<br>'
+                '· 「明天下午三点提醒我开组会」 — 自动记入日程<br>'
+                '· 「记住我喜欢先听结论，简短一点」 — 实时调整说话风格<br>'
+                '· 点击下方快捷按钮，让猫咪帮你拆分任务或提供思路提示</p></div>'
+            )
         return ''.join(pieces)
 
     def latest_actions(self):
@@ -808,8 +876,10 @@ class ChatPanel(QWidget):
     def edited_plan(self):
         steps=[]
         for row in range(self.steps.rowCount()):
-            item=self.steps.item(row,0);steps.append({'title':item.text().strip() if item else '',
-                'minutes':self.steps.cellWidget(row,1).value()})
+            item=self.steps.item(row,0)
+            widget=self.steps.cellWidget(row,1)
+            steps.append({'title':item.text().strip() if item else '',
+                'minutes':widget.value() if widget is not None else 25})
         return parse_plan(json.dumps({'summary':self._plan['summary'],'steps':steps},ensure_ascii=False))
 
     def save_edited_plan(self):
@@ -832,13 +902,13 @@ class ChatPanel(QWidget):
             self.status.setText('已放弃本次语音输入。')
         if self._speech_action:self.speech.shutdown()
         self.memory_check.setChecked(False)
-        self.client.stop();self.save_timer.stop();self.render_timer.stop()
+        self.client.stop();self.save_timer.stop();self.render_timer.stop();self._context_debounce.stop()
         if self._turn_id:self.finish_turn('stopped',self._answer)
 
     def showEvent(self,event):
         self.update_context_label();self.update_config_status();self.context_timer.start()
     def hideEvent(self,event):
-        self.context_timer.stop()
+        self.context_timer.stop();self._context_debounce.stop()
         if self._speech_action=='capture':self.cancel_dictation()
         elif self._speech_action=='speech':self.speech.cancel()
     def closeEvent(self,event):self.shutdown();self.hide();event.ignore()

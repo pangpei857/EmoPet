@@ -11,7 +11,17 @@ from prepare_cat_animations import write_asset, write_sheet
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "cat-animations"
 FPS = 30
-FRAMES = 7
+FRAMES = 5
+
+
+def linear_blend(first, last, frames=FRAMES):
+    """Exact premultiplied RGBA cross-fade for pose-locked first/last frames."""
+    for frame in range(1, frames + 1):
+        t = frame / (frames + 1)
+        # Smoothstep easing for buttery micro-transition into idle frame 0.
+        s = t * t * (3.0 - 2.0 * t)
+        mixed = first * (1.0 - s) + last * s
+        yield unpremultiply(mixed)
 
 
 def read_cells(path, width, height, columns, count, bounds):
@@ -121,19 +131,30 @@ def main():
     features = np.stack([portrait_features(idle[i]) for i in candidates])
     results = {}
     for name, clip in clips.items():
-        if clip["loop"]:
+        if clip["loop"] or name == "rest_enter":
             continue
         *_, final_image = read_cells(assets / f"{name}.webp", width, height, columns, clip["frames"], clip["bounds"])
         first = premultiply(final_image)
         distances = np.abs(features - portrait_features(first)).mean(axis=(1, 2, 3))
-        target = candidates[int(np.argmin(distances))]
-        landmarks = clip.get("return_landmarks")
-        guide = guide_transform(landmarks, clips["idle"]["eyes"][target], manifest["floor"]) if landmarks else None
-        frames = 9 if guide is not None else FRAMES
-        bridge = list(interpolate(first, idle[target], guide, frames))
-        bounds = write_sheet(assets / f"{name}-to-idle.webp", bridge, frames, quality=94)
+        best_idx = int(np.argmin(distances))
+        target = candidates[best_idx]
+        min_dist = float(distances[best_idx])
+        # When the clip ends on the locked anchor pose (matches idle[0]), prefer frame 0 with clean cross-fade.
+        dist_zero = float(np.abs(portrait_features(idle[0]) - portrait_features(first)).mean())
+        if dist_zero <= 0.02:
+            target = 0
+            frames = FRAMES
+            bridge = list(linear_blend(first, idle[0], frames))
+            mode = f"linear (dist={dist_zero:.4f})"
+        else:
+            landmarks = clip.get("return_landmarks")
+            guide = guide_transform(landmarks, clips["idle"]["eyes"][target], manifest["floor"]) if landmarks else None
+            frames = 9 if guide is not None else 7
+            bridge = list(interpolate(first, idle[target], guide, frames))
+            mode = f"flow (dist={min_dist:.4f})"
+        bounds = write_sheet(assets / f"{name}-to-idle.webp", bridge, frames, quality=92)
         results[name] = {"idle_frame": target, "frames": frames, "bounds": bounds}
-        print(f"{name} to idle frame {target}")
+        print(f"{name} to idle frame {target} [{mode}]")
     metadata = {"fps": FPS, "frames": FRAMES, "clips": results}
     write_asset(assets / "returns.json", (json.dumps(metadata, indent=2) + "\n").encode("utf-8"))
 

@@ -10,22 +10,26 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW_WIDTH, VIEW_HEIGHT = 392, 420
-WIDTH, HEIGHT = 532, 518
-FPS, COLUMNS = 18, 7
-FLOOR = HEIGHT - (VIEW_HEIGHT - 394)
+WIDTH, HEIGHT = 648, 518
+FPS, COLUMNS = 24, 10
+FLOOR = HEIGHT - 40
+UNIFIED_CENTER = 650
+UNIFIED_FLOOR = 626
+UNIFIED_SCALE = 0.74
 
 
 @dataclass(frozen=True)
 class Clip:
-    number: int
+    source: str
     name: str
-    start: float
-    end: float
-    center: int
-    floor: int
-    scale: float
+    start: float | None = None
+    end: float | None = None
+    center: int = UNIFIED_CENTER
+    floor: int = UNIFIED_FLOOR
+    scale: float = UNIFIED_SCALE
     white: bool = False
     loop: bool = False
+    drop_last: bool = False
     ground_track: tuple[tuple[float, float], ...] = ()
     center_track: tuple[tuple[float, float], ...] = ()
     return_landmarks: tuple[tuple[float, float], ...] = ()
@@ -39,26 +43,23 @@ class Clip:
         ])
 
 
-# Calibrate the apparent head size against idle's eye spacing where both eyes are visible.
-# The side-on tail and curled sleep clips already match the cat's scale in those poses.
+# All seated clips share the exact same 16:9 full-body green-screen anchor pose.
+# Rest uses a 3-stage sequence: rest_enter (sit->sleep) -> rest (loop) -> rest_exit (sleep->sit).
+# Looping clips drop the duplicate final frame so frame N-1 steps seamlessly into frame 0.
 CLIPS = (
-    Clip(1, "idle", .33, 3.38, 637, 688, .54, loop=True),
-    Clip(2, "pet", .75, 4.38, 650, 698, .54),
-    Clip(3, "poke", 2.05, 4.68, 488, 900, .41, white=True),
-    Clip(4, "tail", 3.36, 4.98, 495, 884, .41, white=True),
-    Clip(5, "care", .48, 4.20, 650, 700, .55),
-    Clip(6, "remind", .35, 4.30, 660, 674, .58),
-    Clip(7, "encourage", .65, 4.22, 673, 696, .70,
-         center_track=((0.0, 673), (.58, 673), (1.0, 620)),
-         return_landmarks=((560, 402), (589, 696))),
-    Clip(8, "rest", .08, 4.84, 639, 646, .46, loop=True),
-    Clip(9, "walk", .28, 4.10, 485, 680, .63,
-         ground_track=((0.0, 652), (.20, 653), (.32, 667), (.52, 672), (.78, 676), (1.0, 680)),
-         return_landmarks=((750, 275), (725, 680))),
-    Clip(10, "stretch", 1.31, 3.78, 660, 712, .63,
-         ground_track=((0.0, 712), (.49, 710), (.64, 678), (.80, 674), (.95, 654), (1.0, 654)),
-         return_landmarks=((533, 245), (524, 654))),
-    Clip(11, "groom", .12, 4.73, 658, 690, .52),
+    Clip("01.mp4", "idle", loop=True, drop_last=True),
+    Clip("02.mp4", "pet"),
+    Clip("03.mp4", "poke"),
+    Clip("04.mp4", "tail"),
+    Clip("05.mp4", "care"),
+    Clip("06.mp4", "remind"),
+    Clip("07.mp4", "encourage"),
+    Clip("08a_rest_enter.mp4", "rest_enter"),
+    Clip("08b_rest_loop.mp4", "rest", loop=True, drop_last=True),
+    Clip("08c_rest_exit.mp4", "rest_exit"),
+    Clip("09.mp4", "walk"),
+    Clip("10.mp4", "stretch"),
+    Clip("11.mp4", "groom"),
 )
 
 
@@ -89,15 +90,24 @@ def key_green(frame):
     body = main_component((excess < threshold * .65).astype(np.uint8))
     envelope = cv2.dilate(body, np.ones((9, 9), np.uint8))
     alpha = (np.clip((threshold - excess) / (threshold - 10), 0, 1) * envelope).astype(np.float32)
+    alpha = np.clip((alpha - 0.04) / 0.96, 0, 1).astype(np.float32)
     corners = np.concatenate([part.reshape(-1, 3) for part in
                               (frame[:20, :20], frame[:20, -20:], frame[-20:, :20], frame[-20:, -20:])])
     backdrop = np.median(corners, axis=0).astype(np.float32)
-    # Recover the fur color from the semi-transparent transition, then remove green spill.
-    foreground = (frame - backdrop * (1 - alpha[:, :, None])) / np.maximum(alpha[:, :, None], .08)
+    # Recover foreground fur color, remove green spill, and replace edge dark-halo with interior fur color.
+    foreground = (frame - backdrop * (1 - alpha[:, :, None])) / np.maximum(alpha[:, :, None], .12)
     warm_limit = .72 * foreground[:, :, 2] + .28 * foreground[:, :, 0] + 3
     spill = np.maximum(foreground[:, :, 1] - warm_limit, 0)
     foreground[:, :, 1] -= spill
     foreground[:, :, 2] += .25 * spill
+    foreground = np.clip(foreground, 0, 255)
+    # Smooth color decontamination for semi-transparent edge pixels prevents dark outlines on light desktops.
+    solid = (alpha > 0.92).astype(np.float32)
+    weight = cv2.GaussianBlur(solid, (15, 15), 4.0)
+    blurred_fg = cv2.GaussianBlur(foreground * solid[:, :, None], (15, 15), 4.0)
+    interior = blurred_fg / np.maximum(weight[:, :, None], 1e-4)
+    edge_mix = np.clip((0.92 - alpha) / 0.72, 0.0, 1.0) * (weight > 0.02)
+    foreground = foreground * (1.0 - edge_mix[:, :, None]) + interior * edge_mix[:, :, None]
     frame[:] = np.clip(foreground, 0, 255).astype(np.uint8)
     return alpha
 
@@ -124,8 +134,8 @@ def normalized_frame(frame, alpha, transform):
 class IdleEyes:
     """Locate open eyes near the known landmarks in the supplied seated clip."""
 
-    CENTERS = ((568, 219), (647, 216))
-    HALF_WIDTH, HALF_HEIGHT = 18, 16
+    CENTERS = ((591, 294), (645, 292))
+    HALF_WIDTH, HALF_HEIGHT = 16, 14
 
     def __init__(self, first_frame):
         gray = cv2.cvtColor(first_frame, cv2.COLOR_BGR2GRAY)
@@ -138,11 +148,11 @@ class IdleEyes:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         locations = []
         for (x, y), template in zip(self.CENTERS, self.templates):
-            left, top = x - 38, y - 39
-            search = gray[top:y + 39, left:x + 38]
+            left, top = x - 36, y - 36
+            search = gray[top:y + 36, left:x + 36]
             scores = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED)
             _, strength, _, (dx, dy) = cv2.minMaxLoc(scores)
-            if strength < .73:
+            if strength < .72:
                 return []
             point = transform @ [left + dx + self.HALF_WIDTH, top + dy + self.HALF_HEIGHT, 1]
             locations.append([round(float(value), 1) for value in point])
@@ -156,11 +166,20 @@ def frames_for(clip, source):
     try:
         fps = capture.get(cv2.CAP_PROP_FPS)
         frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-        first, last = round(clip.start * fps), min(round(clip.end * fps), frame_count - 1)
-        if fps <= 0 or first > last:
+        if fps <= 0 or frame_count <= 0:
+            raise ValueError(f"Invalid video metadata for {source}")
+        first = 0 if clip.start is None else round(clip.start * fps)
+        last = (frame_count - 1) if clip.end is None else min(round(clip.end * fps), frame_count - 1)
+        if clip.drop_last and last > first:
+            last -= 1
+        if first > last:
             raise ValueError(f"No video frames in the requested cut of {source}")
-        count = round((last - first) / fps * FPS) + 1
-        indexes = [int(i) for i in np.rint(np.linspace(first, last, count))]
+        if abs(fps - FPS) < 0.25:
+            indexes = list(range(first, last + 1))
+        else:
+            count = round((last - first) / fps * FPS) + 1
+            indexes = [int(i) for i in np.rint(np.linspace(first, last, count))]
+        count = len(indexes)
         transform = clip.transform(0.0)
         capture.set(cv2.CAP_PROP_POS_FRAMES, first)
         eyes = None
@@ -242,7 +261,7 @@ def main():
     parser.add_argument("--source", type=Path, default=ROOT / "动作video")
     parser.add_argument("--output", type=Path, default=ROOT / "assets" / "cat-animations")
     args = parser.parse_args()
-    sources = [args.source / f"{clip.number:02}.mp4" for clip in CLIPS]
+    sources = [args.source / clip.source for clip in CLIPS]
     for source in sources:
         if not source.is_file():
             parser.error(f"Missing source: {source}")

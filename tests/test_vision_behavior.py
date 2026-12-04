@@ -183,4 +183,85 @@ class BehaviorIntervalTests(unittest.TestCase):
         self.assertEqual(self.tracker.segments,{})
 
 
+class VisionUpgradeTests(unittest.TestCase):
+    def test_default_profile_and_legacy_mediapipe_migration(self):
+        self.assertEqual(VisionSettings().model_profile, 'yolo26_rtmpose')
+        migrated = VisionSettings.from_dict({'model_profile': 'yolo26_mediapipe',
+                                             'neutral_shoulder_y': 0.55,
+                                             'neutral_shoulder_width': 0.28,
+                                             'neutral_face_width': 0.14})
+        self.assertEqual(migrated.model_profile, 'yolo26_rtmpose')
+        self.assertAlmostEqual(migrated.neutral_shoulder_y, 0.55)
+        self.assertAlmostEqual(migrated.neutral_shoulder_width, 0.28)
+        self.assertAlmostEqual(migrated.neutral_face_width, 0.14)
+
+    def test_phone_near_hand_accepts_wrist_skeleton_fallback_when_hands_occluded(self):
+        phone = Box(.46, .58, .56, .74, .62)
+        body = [(0., 0., 0.)] * 17
+        body[7] = (.38, .58, .85)   # left elbow
+        body[9] = (.48, .64, .82)   # left wrist overlapping phone
+        obs = Observation(1.0, phones=(phone,), hands=(), body_points=tuple(body), eyes_down=0.45)
+        self.assertTrue(obs.phone_near_hand)
+        # Far wrist with no hand landmarks does not trigger false positive
+        body_far = [(0., 0., 0.)] * 17
+        body_far[9] = (.12, .80, .90)
+        obs_far = Observation(1.0, phones=(phone,), hands=(), body_points=tuple(body_far), eyes_down=0.45)
+        self.assertFalse(obs_far.phone_near_hand)
+
+    def test_slouch_and_too_close_posture_cues_accumulate_and_trigger_care(self):
+        from study_pet.state_estimator import MultimodalStateEstimator
+        from study_pet.vision_behavior import VisualCueTracker
+
+        settings = VisionSettings(neutral_yaw=0.0, neutral_pitch=0.0,
+                                  neutral_shoulder_y=0.52, neutral_shoulder_width=0.25,
+                                  neutral_face_width=0.14)
+        cue_tracker = VisualCueTracker(settings)
+        estimator = MultimodalStateEstimator(settings)
+
+        # Simulate sustained desk slouching (shoulders dropped +0.11 below calibrated 0.52)
+        body_slouch = [(0., 0., 0.)] * 17
+        body_slouch[5] = (.38, .63, .90)
+        body_slouch[6] = (.63, .63, .90)
+        person = Box(.25, .20, .75, .95, .95)
+        slouch_events = []
+        last_est = None
+        for i in range(36):
+            t = 10.0 + i * 0.5
+            # Even when face drops out of view while lying on desk, single-person shoulders keep tracking
+            obs = Observation(t, faces=(), face_features=(), persons=(person,), person_fresh=True,
+                              body_points=tuple(body_slouch), frame_ok=True)
+            snap = cue_tracker.update(obs)
+            last_est = estimator.evaluate(t, focus_active=True, presence='present', visual=snap)
+            if last_est.feedback_event is not None:
+                slouch_events.append(last_est.feedback_event)
+        self.assertGreaterEqual(snap.slouch_seconds, 12.0)
+        self.assertEqual(last_est.distracted_level, 2)
+        self.assertEqual(len(slouch_events), 1)
+        self.assertIn('趴', slouch_events[0].text)
+
+        # Simulate sustained leaning too close to screen (face width 1.45x, shoulder width 1.30x)
+        cue_tracker2 = VisualCueTracker(settings)
+        estimator2 = MultimodalStateEstimator(settings)
+        body_close = [(0., 0., 0.)] * 17
+        body_close[5] = (.32, .52, .90)
+        body_close[6] = (.65, .52, .90)  # width 0.33 vs 0.25 = 1.32x
+        big_face = Box(.38, .15, .59, .45)  # width 0.21 vs 0.14 = 1.50x
+        feat = FaceFeatures(big_face, (('browDownLeft', .05), ('browDownRight', .05)),
+                            yaw=0.0, pitch=0.0, roll=0.0, quality_ok=True)
+        close_events = []
+        last_close = None
+        for i in range(48):
+            t = 100.0 + i * 0.5
+            obs = Observation(t, faces=(big_face,), face_features=(feat,), persons=(person,), person_fresh=True,
+                              body_points=tuple(body_close), frame_ok=True, face_state='single', primary_face=0, primary_id=1)
+            snap = cue_tracker2.update(obs)
+            last_close = estimator2.evaluate(t, focus_active=True, presence='present', visual=snap)
+            if last_close.feedback_event is not None:
+                close_events.append(last_close.feedback_event)
+        self.assertGreaterEqual(snap.too_close_seconds, 18.0)
+        self.assertEqual(last_close.distracted_level, 2)
+        self.assertEqual(len(close_events), 1)
+        self.assertIn('近', close_events[0].text)
+
+
 if __name__=='__main__':unittest.main()

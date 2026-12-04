@@ -36,7 +36,7 @@ class VisionController(QObject):
         self.timer=QTimer(self);self.timer.timeout.connect(self.poll)
 
     @property
-    def active(self):return self.state in {'starting','previewing','running','stopping'}
+    def active(self):return self.process is not None or self.state in {'starting','previewing','running','stopping'}
 
     def set_state(self,state,text):
         self.state=state;self.message=text;self.state_changed.emit(state,text)
@@ -115,10 +115,15 @@ class VisionController(QObject):
                 result=self.scan_queue.get_nowait();self._scan_received=True;self.devices_changed.emit(result.get('items',[]))
             except Empty:pass
             if not self.scanner.is_alive() or now-self.scan_started>10:
-                if self.scanner.is_alive():self.scanner.terminate()
-                self.scanner.join(.1);self.scanner.close();self.scanner=None
-                self.close_queue(self.scan_queue);self.scan_queue=None
-                if not self._scan_received:self.devices_changed.emit([])
+                if self.scanner.is_alive():
+                    self.scanner.terminate()
+                    self.scanner.join(.2)
+                if not self.scanner.is_alive():
+                    self.scanner.join(.05)
+                    self._safe_close_process(self.scanner)
+                    self.scanner=None
+                    self.close_queue(self.scan_queue);self.scan_queue=None
+                    if not self._scan_received:self.devices_changed.emit([])
         if self.process is not None:
             # Results and previews have separate bounded channels. A fast
             # preview must never evict a detection, error, or shutdown message.
@@ -173,13 +178,22 @@ class VisionController(QObject):
                 if not self._terminal_message and not self._user_stop:
                     self._fail_attempt('采集进程在返回画面前结束。请检查设备并重试。' if self._first_frame is None else
                                        '识别进程已结束，请重新开启。',now,retry=self._first_frame is None)
-                self.process.join(.1);self.process.close();self.process=None
+                self.process.join(.1);self._safe_close_process(self.process);self.process=None
                 self.close_queue(self.queue);self.queue=None;self.stop_event=None
                 self.close_queue(self.preview_queue);self.preview_queue=None
                 self._stopping_since=None
                 if self._user_stop:self.set_state('off','摄像头已关闭')
                 elif self._terminal_message and self._pending_sources and self.state=='starting':self._open_next()
+                elif self._terminal_message:self.state_changed.emit(self.state,self.message)
         if self.scanner is None and self.process is None:self.timer.stop()
+
+    @staticmethod
+    def _safe_close_process(process):
+        if process is None:return
+        try:
+            if not process.is_alive():process.close()
+        except ValueError:
+            pass
 
     @staticmethod
     def close_queue(queue):
@@ -193,7 +207,8 @@ class VisionController(QObject):
             if process is not None:
                 process.join(.6)
                 if process.is_alive():process.terminate();process.join(1.)
-                process.close()
+                if process.is_alive() and hasattr(process,'kill'):process.kill();process.join(.5)
+                self._safe_close_process(process)
         self.process=None;self.scanner=None
         self.close_queue(self.queue);self.close_queue(self.scan_queue)
         self.close_queue(self.preview_queue)

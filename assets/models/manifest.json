@@ -49,6 +49,13 @@
     "purpose": "SemiUHPE DAD-3DHeads/COCOHead ResNet50 head rotation regression, exported to FP32 ONNX 224x224"
   },
   {
+    "file": "surround-sigh.onnx",
+    "bytes": 23562230,
+    "sha256": "6fae9355400f025ee3ab9155eb150af490390890dab0ba87b6ea7d4f652d8723",
+    "source": "https://huggingface.co/theboringai-work/surround-sound/tree/82105fd4e7c7b3e96dc0fa8648df26e80f6f879c",
+    "purpose": "Surround Sound local CPU sigh detector and 256-dim encoder embeddings, converted FP32 ONNX"
+  },
+  {
     "file": "yamnet.tflite",
     "bytes": 4126810,
     "sha256": "4d8b4a53282dc83ef04e3e7dbc4fbc98082e34e44ed798e16c3a0cdd4c584faf",

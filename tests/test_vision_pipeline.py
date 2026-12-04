@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from math import floor
 
 from study_pet.perception import Box,FaceFeatures,Observation
-from study_pet.vision_pipeline import CapturedFrame,LatestFrames,ParallelAnalysis
+from study_pet.vision_pipeline import CapturedFrame,LatestFrames,ParallelAnalysis,PhoneTemporalSmoother
 
 
 class PipelineTests(unittest.TestCase):
@@ -120,6 +120,22 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(resolved)
         self.assertTrue(all(o.has_primary and o.primary_face==0 and o.brow_score==.1 for o in resolved))
         self.assertTrue(all(o.phone_timestamp is not None and o.phone_fresh for o in resolved))
+
+    def test_phone_temporal_smoother_bridges_single_dropout_and_expires_after_two(self):
+        smoother = PhoneTemporalSmoother()
+        p1 = Box(.40, .50, .52, .72, .80)
+        p2 = Box(.41, .51, .53, .73, .82)
+        out1 = smoother.update((p1,), 1.0)
+        self.assertEqual(len(out1), 1)
+        out2 = smoother.update((p2,), 1.33)
+        self.assertEqual(len(out2), 1)
+        # Single missed frame after 2 hits is bridged cleanly
+        out3 = smoother.update((), 1.66)
+        self.assertEqual(len(out3), 1)
+        self.assertAlmostEqual(out3[0].score, 0.82 * 0.9, places=3)
+        # Second consecutive miss expires the held phone immediately
+        out4 = smoother.update((), 2.00)
+        self.assertEqual(out4, ())
 
 
 if __name__=='__main__':unittest.main()

@@ -330,6 +330,7 @@ class CoachUiTests(unittest.TestCase):
         self.assertEqual(len(self.phone_reminders()), 1)
 
     def test_visual_candidate_retries_after_global_cooldown_without_new_episode(self):
+        self.c.set_care_mode('balanced')
         self.c.begin()
         camera = self.simulated_camera()
         self.c.route_vision_event(FeedbackEvent('care', '先前的关怀。', 'care'))

@@ -161,6 +161,48 @@ def classify_window(process_name: str, title: str = '', *,
     return 'neutral'
 
 
+_WIN32_APIS = None
+
+
+def _get_win32_apis():
+    global _WIN32_APIS
+    if _WIN32_APIS is not None:
+        return _WIN32_APIS
+    import ctypes
+    from ctypes import wintypes
+
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [('cbSize', wintypes.UINT), ('dwTime', wintypes.DWORD)]
+
+    user32 = ctypes.WinDLL('user32')
+    kernel32 = ctypes.WinDLL('kernel32')
+
+    user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
+    user32.GetLastInputInfo.restype = wintypes.BOOL
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+
+    kernel32.GetTickCount.argtypes = []
+    kernel32.GetTickCount.restype = wintypes.DWORD
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    _WIN32_APIS = (ctypes, wintypes, LASTINPUTINFO, user32, kernel32)
+    return _WIN32_APIS
+
+
 def probe_desktop_activity(now: float | None = None, *, own_pid: int | None = None,
                            goal: str = '', allow_rules: tuple[str, ...] = (),
                            distraction_rules: tuple[str, ...] = ()) -> ActivitySample:
@@ -169,14 +211,7 @@ def probe_desktop_activity(now: float | None = None, *, own_pid: int | None = No
     if sys.platform != 'win32':
         return ActivitySample(stamp, 'unknown', '', 0.0)
     try:
-        import ctypes
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-
-        class LASTINPUTINFO(ctypes.Structure):
-            _fields_ = [('cbSize', wintypes.UINT), ('dwTime', wintypes.DWORD)]
+        ctypes, wintypes, LASTINPUTINFO, user32, kernel32 = _get_win32_apis()
 
         lii = LASTINPUTINFO()
         lii.cbSize = ctypes.sizeof(LASTINPUTINFO)

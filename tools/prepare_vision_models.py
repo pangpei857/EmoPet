@@ -20,6 +20,7 @@ SOURCES={
     'yamnet.tflite':'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite',
 }
 PURPOSES={
+    'surround-sigh.onnx':'Surround Sound local CPU sigh detector, converted FP32 ONNX',
     'phone_yolov8s.onnx':'COCO person class 0 and cell phone class 67, FP32 ONNX 640',
     'phone_yolo26s.onnx':'COCO person class 0 and cell phone class 67, one-to-many FP32 ONNX 640',
     'pose_landmarker_lite.task':'MediaPipe Pose Landmarker Lite, body keypoints',
@@ -33,7 +34,8 @@ MEDIAPIPE_POSE = 'https://storage.googleapis.com/mediapipe-models/pose_landmarke
 RTMPOSE_SDK = ('https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/'
               'rtmpose-s_simcc-body7_pt-body7_420e-256x192-acd4a1ef_20230504.zip')
 MMPOSE_LICENSE = 'https://raw.githubusercontent.com/open-mmlab/mmpose/v1.3.2/LICENSE'
-PROVENANCE = {**SOURCES, 'phone_yolov8s.onnx': WEIGHTS, 'phone_yolo26s.onnx': YOLO26_WEIGHTS,
+PROVENANCE = {**SOURCES,
+              'surround-sigh.onnx':'https://huggingface.co/theboringai-work/surround-sound/tree/82105fd4e7c7b3e96dc0fa8648df26e80f6f879c', 'phone_yolov8s.onnx': WEIGHTS, 'phone_yolo26s.onnx': YOLO26_WEIGHTS,
               'pose_landmarker_lite.task': MEDIAPIPE_POSE, 'rtmpose_s_body7.onnx': RTMPOSE_SDK}
 
 def download(url,destination):

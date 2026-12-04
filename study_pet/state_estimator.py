@@ -421,21 +421,41 @@ class MultimodalStateEstimator:
             elif vis.yaw_switches_30s >= 2 and not_typing:
                 score = max(score, 0.35)
 
-            # Channel 4: Drowsiness / mind-wandering eye closure & yawning
+            # Channel 4: Drowsiness / desk-slouch / screen-proximity posture cues
             drowsy_confirmed = (
                 vis.eyes_closed_seconds >= 2.2
                 or vis.perclos_30s >= 0.38
                 or vis.yawn_count_120s >= 2
                 or (vis.yawn_count_120s >= 1 and vis.perclos_30s >= 0.25)
+                or (vis.slouch_seconds >= 6.0 and (vis.eyes_closed_seconds >= 1.0 or vis.perclos_30s >= 0.22 or vis.yawn_count_120s >= 1))
             )
             if drowsy_confirmed:
                 score = max(score, 0.82)
                 confirmed = True
                 subkind = 'drowsy'
-                reasons.append('连续闭眼或哈欠困倦线索')
-            elif vis.eyes_closed_seconds >= 1.2 or vis.perclos_30s >= 0.26 or vis.yawn_count_120s >= 1:
+                reasons.append('趴桌犯困线索' if vis.slouch_seconds >= 6.0 else '连续闭眼或哈欠困倦线索')
+            elif vis.slouch_seconds >= 12.0:
+                score = max(score, 0.74)
+                confirmed = True
+                if subkind == 'general':
+                    subkind = 'slouch'
+                reasons.append('持续趴桌或明显下沉')
+            elif vis.too_close_seconds >= 18.0:
+                score = max(score, 0.70)
+                confirmed = True
+                if subkind == 'general':
+                    subkind = 'posture'
+                reasons.append('持续离屏幕过近')
+            elif (vis.eyes_closed_seconds >= 1.2 or vis.perclos_30s >= 0.26
+                    or vis.yawn_count_120s >= 1 or vis.slouch_seconds >= 6.0
+                    or vis.too_close_seconds >= 10.0):
                 score = max(score, 0.42)
-                reasons.append('轻微疲惫线索')
+                if vis.slouch_seconds >= 6.0:
+                    reasons.append('坐姿明显下沉')
+                elif vis.too_close_seconds >= 10.0:
+                    reasons.append('距离屏幕较近')
+                else:
+                    reasons.append('轻微疲惫线索')
 
         level = 2 if confirmed else (1 if score >= 0.35 else 0)
         return min(1.0, score), level, tuple(dict.fromkeys(reasons)), subkind
@@ -445,6 +465,12 @@ class MultimodalStateEstimator:
         cue_hint = '、'.join(reasons[:2]) if reasons else '注意力波动'
         if subkind == 'drowsy':
             text = f'看起来有点犯困啦（{cue_hint}）。\n要不要先休息几分钟，恢复精神再继续？'
+            mood = 'care'
+        elif subkind == 'slouch':
+            text = f'好像趴着/驼背有一会儿啦（{cue_hint}）。\n坐直伸个懒腰，或者先休息几分钟吧？'
+            mood = 'care'
+        elif subkind == 'posture':
+            text = f'离屏幕好像有点近啦（{cue_hint}）。\n稍微往后坐一点，让眼睛轻松一下吧～'
             mood = 'care'
         elif subkind in {'app', 'scatter'}:
             text = f'注意力好像切出去一会儿啦（{cue_hint}）。\n是在查资料，还是需要我拉你回当前目标？'

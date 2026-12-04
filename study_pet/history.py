@@ -351,7 +351,12 @@ class HistoryStore:
         def read(conn):
             row=conn.execute('SELECT * FROM learning_summaries WHERE scope=? AND target=?',(scope,str(target))).fetchone()
             if row:
-                result=dict(row);result['facts']=json.loads(result['facts']);return result
+                result=dict(row)
+                try:
+                    result['facts']=json.loads(result['facts'])
+                except (TypeError,ValueError):
+                    return None
+                return result
         return self._run(read)
 
     def save_ai_summary(self,scope,target,facts_hash,text='',status='complete',error='',model=''):

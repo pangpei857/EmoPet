@@ -70,12 +70,13 @@ class CameraUiTests(unittest.TestCase):
     def test_selected_model_persists_and_is_applied_on_next_start(self):
         self.panel.on_devices([{'name':'测试摄像头','index':2,'backend':700}])
         picker = self.panel.model_profile
-        picker.setCurrentIndex(picker.findData('yolo26_rtmpose'))
+        self.assertEqual(picker.currentData(), 'yolo26_rtmpose')
+        picker.setCurrentIndex(picker.findData('yolo26_rtmpose_semiuhpe'))
         loaded = VisionSettings.from_dict(self.saved[-1])
-        self.assertEqual(loaded.model_profile, 'yolo26_rtmpose')
+        self.assertEqual(loaded.model_profile, 'yolo26_rtmpose_semiuhpe')
         self.assertEqual(self.controller.starts, [])
         self.panel.toggle_capture()
-        self.assertEqual(self.controller.start_options[-1], {'model_profile':'yolo26_rtmpose'})
+        self.assertEqual(self.controller.start_options[-1], {'model_profile':'yolo26_rtmpose_semiuhpe'})
         self.assertFalse(picker.isEnabled())
         self.panel.toggle_capture()
         self.assertTrue(picker.isEnabled())
