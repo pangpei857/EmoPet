@@ -14,3 +14,18 @@ dist-current/
 ~$*
 
 /release/
+
+# Local research documents, recordings and character source artwork
+/课题计划书.md
+/多模态学习陪伴助手课题计划书.docx
+/动作video/
+/叹气试听样本/
+/Ultralytics/settings.json
+/docs/参考文献/
+/docs/研究对齐/
+/docs/长期研究课题_需求对齐与任务拆解_20261119.md
+/assets/cat-static/
+/assets/pikachu.ico
+/assets/raincoat-reference.png
+/assets/visual-source.md
+/study_pet/raincoat.py
