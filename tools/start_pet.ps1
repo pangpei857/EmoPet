@@ -1,30 +1,29 @@
+param([switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$newExe = Join-Path $project 'dist-current\Momo\Momo.exe'
-$oldExe = Join-Path $project 'dist\Momo\Momo.exe'
-
-if (-not (Test-Path -LiteralPath $newExe)) {
-    throw "Updated pet executable is missing: $newExe"
+$packages = @('dist-current\Momo\Momo.exe','dist\Momo\Momo.exe') | ForEach-Object { Join-Path $project $_ }
+$python = Join-Path $project '.venv\Scripts\pythonw.exe'
+$main = Join-Path $project 'main.py'
+if ((Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $main)) {
+    $target = $python
+    $arguments = @('"' + $main + '"')
+} else {
+    $target = $packages | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $target) { throw 'Install the project virtual environment or build Momo first.' }
+    $arguments = @()
 }
+if ($CheckOnly) { Write-Output $target; return }
 
-$oldInstances = @(Get-Process -Name Momo -ErrorAction SilentlyContinue | Where-Object {
-    try { [string]::Equals($_.Path, $oldExe, [StringComparison]::OrdinalIgnoreCase) }
-    catch { $false }
+$old = @(Get-Process -Name Momo -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -in $packages -and $_.Path -ne $target
 })
-if ($oldInstances.Count -gt 0) {
-    # Send the app's own graceful quit command through its local socket.
-    Start-Process -FilePath $newExe -ArgumentList '--quit' -WorkingDirectory $project -WindowStyle Hidden -Wait
-    foreach ($instance in $oldInstances) {
-        try { $instance.WaitForExit(10000) | Out-Null }
-        catch { }
-    }
-    $stillRunning = @(Get-Process -Name Momo -ErrorAction SilentlyContinue | Where-Object {
-        try { [string]::Equals($_.Path, $oldExe, [StringComparison]::OrdinalIgnoreCase) }
-        catch { $false }
-    })
-    if ($stillRunning.Count -gt 0) {
-        throw 'The previous pet is still running. Exit it from the tray, then retry.'
+if ($old.Count) {
+    $quit = @($arguments) + '--quit'
+    Start-Process $target -ArgumentList $quit -WorkingDirectory $project -WindowStyle Hidden -Wait
+    foreach ($instance in $old) {
+        if (-not $instance.WaitForExit(10000)) { throw 'Exit the previous Momo from the tray and retry.' }
     }
 }
-
-Start-Process -FilePath $newExe -WorkingDirectory $project
+$options = @{ FilePath=$target; WorkingDirectory=$project }
+if ($arguments.Count) { $options.ArgumentList=$arguments }
+Start-Process @options
