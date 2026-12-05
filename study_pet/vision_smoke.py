@@ -113,3 +113,33 @@ def run(companion,preview=None,fixtures=None,model_profile=DEFAULT_VISION_PROFIL
     print('PASS: offline models, phone fixtures, independent preview/face/phone, close/release, invalid-camera recovery',flush=True)
     print('PIPELINE_RESULTS',metrics,flush=True)
     print('VISION_FIXTURE_RESULTS',results,flush=True)
+
+
+def check_camera(controller, profile, preview):
+    from PySide6.QtTest import QTest
+
+    devices = []
+    frames = []
+    observations = []
+    controller.devices_changed.connect(devices.extend)
+    controller.frame_ready.connect(lambda frame: frames.append(frame['preview_fps']))
+    controller.observation_ready.connect(lambda item: observations.append(item.inference_ms))
+    try:
+        controller.refresh_devices()
+        deadline = time.monotonic() + 12
+        while controller.scanner is not None and time.monotonic() < deadline:
+            QTest.qWait(30)
+        assert devices, 'No physical camera enumerated'
+        device = devices[0]
+        assert controller.start(device['index'], device['backend'], alternatives=device['alternatives'], model_profile=profile)
+        deadline = time.monotonic() + 45
+        while (len(frames) < 10 or not observations) and time.monotonic() < deadline and controller.state != 'error':
+            QTest.qWait(30)
+        assert len(frames) >= 10 and observations, controller.message
+        if preview:
+            Path(preview).with_suffix('.camera.json').write_text(json.dumps({
+                'device': device['name'], 'preview_frames': len(frames),
+                'observations': len(observations), 'state': controller.state,
+            }, ensure_ascii=False, indent=2), encoding='utf-8')
+    finally:
+        controller.shutdown()

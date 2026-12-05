@@ -10,10 +10,10 @@ from PySide6.QtWidgets import (QAbstractItemView,QCheckBox,QComboBox,QFormLayout
     QLineEdit,QListWidget,QListWidgetItem,QPlainTextEdit,QPushButton,QScrollArea,QTableWidget,
     QTableWidgetItem,QTabWidget,QTextBrowser,QVBoxLayout,QWidget,QHeaderView)
 
-from .chat_core import (CHAT_TOOLS,ChatConfig,MAX_INPUT,build_messages,parse_plan,plan_text,parse_actions,
-    action_label,explicit_reminder_request)
+from .chat_core import (CHAT_TOOLS,ChatConfig,MAX_INPUT,PROVIDER_PRESETS,build_messages,detect_provider_preset,
+    endpoint_label,is_local_endpoint,parse_plan,plan_text,parse_actions,action_label,explicit_reminder_request)
 from .history import LOCAL_ZONE
-from .chat_network import ChatClient
+from .chat_network import ChatClient,LocalModelProbe
 from .chat_store import ChatStore
 from .secrets import KeyVault
 from .camera_ui import TimeSpinBox
@@ -56,11 +56,12 @@ class ChatPanel(QWidget):
 
     def __init__(self,store,context=None,can_apply=None,*,speech=None,memory_context=None,
                  long_memory_context=None,schedule_context=None,persona_context=None,auto_schedule=None,
-                 local_command=None,tool_executor=None,undo_executor=None,clock=None):
+                 local_command=None,local_responder=None,tool_executor=None,undo_executor=None,clock=None):
         super().__init__();self.store=store;self.context=context or (lambda:{})
         self.can_apply=can_apply or (lambda:True)
         self.auto_schedule=auto_schedule
         self.local_command=local_command
+        self.local_responder=local_responder
         self.tool_executor=tool_executor
         self.undo_executor=undo_executor
         self.schedule_context=schedule_context or (lambda:'')
@@ -78,20 +79,26 @@ class ChatPanel(QWidget):
         self.config=ChatConfig.from_dict(store.get('chat',{}))
         self.vault=KeyVault(store.path.parent);self.chats=ChatStore(store.path.parent)
         self._has_key_cache=None
-        self.client=ChatClient(self);self.conversation_id=None;self._turns=[];self._turn_id=None
+        self.client=ChatClient(self);self.local_probe=LocalModelProbe(self)
+        self.local_probe.discovered.connect(self._on_local_models_found)
+        self.conversation_id=None;self._turns=[];self._turn_id=None
         self._answer='';self._testing=False;self._purpose='chat';self._plan_id=None;self._plan=None
         self.setObjectName('panel');self.setWindowTitle('猫咪 · 学习对话');self.resize(1040,750);self.setMinimumSize(760,520)
         outer=QVBoxLayout(self);outer.setContentsMargins(18,14,18,14);outer.setSpacing(10)
         header=QHBoxLayout();title=QLabel('和猫咪聊聊');title.setObjectName('title');header.addWidget(title);header.addStretch()
-        self.model_badge=QLabel('DeepSeek · '+self.config.model);self.model_badge.setObjectName('pillBadge');self.model_badge.setTextFormat(Qt.TextFormat.PlainText);header.addWidget(self.model_badge);outer.addLayout(header)
+        self.model_badge=QLabel('');self.model_badge.setObjectName('pillBadge');self.model_badge.setTextFormat(Qt.TextFormat.PlainText);header.addWidget(self.model_badge);outer.addLayout(header)
         self.tabs=QTabWidget();outer.addWidget(self.tabs,1)
         self._build_chat();self._build_plan();self._build_config()
-        self.status=QLabel('日常聊天可在“模型配置”连接 DeepSeek。')
+        self.status=QLabel('未配置 API 时离线陪伴与指令可直接用；接入本地 Ollama 或云端 Key 可解锁完整 AI。')
         self.status.setObjectName('muted')
         self.status.setWordWrap(True);self.status.setTextFormat(Qt.TextFormat.PlainText);outer.addWidget(self.status)
         self.speech.state_changed.connect(self.on_speech_state)
         self.speech.recognized.connect(self.insert_recognized_text)
         self.speech.failed.connect(self.on_speech_error)
+        if hasattr(self.speech,'download_progress'):
+            self.speech.download_progress.connect(self.on_speech_download_progress)
+        if hasattr(self.speech,'model_ready'):
+            self.speech.model_ready.connect(self.on_speech_model_ready)
         self.tabs.currentChanged.connect(self.on_tab_changed)
         self.render_timer=QTimer(self);self.render_timer.setSingleShot(True);self.render_timer.timeout.connect(self.render)
         self.save_timer=QTimer(self);self.save_timer.setInterval(1000);self.save_timer.timeout.connect(self.save_partial)
@@ -170,7 +177,7 @@ class ChatPanel(QWidget):
         voice_row=QHBoxLayout();voice_row.setSpacing(8)
         self.dictate_button=QPushButton('开始语音输入')
         self.dictate_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.dictate_button.setToolTip('点击开始，再点击结束。Windows 在本机识别中文，文字可编辑，点击发送后才使用模型。')
+        self.dictate_button.setToolTip('点击开始录音，再点击结束。使用本机离线 SenseVoice-Small 模型精准识别中英文并自动加标点（首次使用自动下载约 228 MB）。')
         self.dictate_button.clicked.connect(self.toggle_dictation);voice_row.addWidget(self.dictate_button)
         self.cancel_dictation_button=QPushButton('放弃语音')
         self.cancel_dictation_button.clicked.connect(self.cancel_dictation);self.cancel_dictation_button.hide()
@@ -216,30 +223,86 @@ class ChatPanel(QWidget):
         scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         page=QWidget();page.setObjectName('panel');layout=QVBoxLayout(page);layout.setContentsMargins(8,12,8,12);layout.setSpacing(14)
         card=QFrame();card.setObjectName('card');card_layout=QVBoxLayout(card);card_layout.setContentsMargins(20,18,20,18);card_layout.setSpacing(12)
-        info=QLabel('DeepSeek 文字对话。发送时会将本轮对话及勾选的学习状态交给配置的模型服务；对话历史保存在本机。')
+        info=QLabel('支持任意 OpenAI 兼容云端 API（DeepSeek / 硅基流动 / 智谱等），也可免 API Key 一键接入本机 Ollama / LM Studio 离线大模型；不配置模型时仍可使用轻量离线陪伴与快捷指令。')
         info.setObjectName('muted');info.setWordWrap(True);card_layout.addWidget(info)
         self.config_fields=QWidget();form=QFormLayout(self.config_fields);form.setContentsMargins(0,4,0,4);form.setSpacing(12)
+        self.provider_combo=QComboBox();self.provider_combo.setMinimumHeight(36)
+        for pid,label,*_ in PROVIDER_PRESETS:
+            self.provider_combo.addItem(label,pid)
         self.base_edit=QLineEdit(self.config.base_url);self.base_edit.setMinimumHeight(38);self.base_edit.setMaxLength(1000)
-        self.model_edit=QComboBox();self.model_edit.setEditable(True);self.model_edit.addItems(['deepseek-flash','deepseek-v4-pro'])
+        self.model_edit=QComboBox();self.model_edit.setEditable(True);self.model_edit.addItems(['deepseek-chat','deepseek-flash','deepseek-v4-pro'])
         self.model_edit.setCurrentText(self.config.model);self.model_edit.setMinimumHeight(36)
         self.model_edit.lineEdit().setMaxLength(120)
         self.key_edit=QLineEdit();self.key_edit.setEchoMode(QLineEdit.EchoMode.Password);self.key_edit.setMinimumHeight(38);self.key_edit.setMaxLength(1000)
-        self.key_edit.setPlaceholderText('填写你自己的 DeepSeek API Key')
+        self.key_edit.setPlaceholderText('填写你自己的 API Key（本机 Ollama 留空即可）')
         self.show_key=QCheckBox('显示本次输入的密钥');self.show_key.toggled.connect(lambda checked:self.key_edit.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
         self.thinking_check=QCheckBox('启用深度思考');self.thinking_check.setChecked(self.config.thinking)
+        form.addRow('服务预设',self.provider_combo)
         form.addRow('服务地址',self.base_edit);form.addRow('模型名称',self.model_edit);form.addRow('API Key',self.key_edit)
         form.addRow('',self.show_key);form.addRow('',self.thinking_check);card_layout.addWidget(self.config_fields)
         self.key_status=QLabel('');self.key_status.setObjectName('statusBox');self.key_status.setWordWrap(True);card_layout.addWidget(self.key_status)
-        buttons=QHBoxLayout();buttons.setSpacing(8);self.save_config_button=QPushButton('保存配置');self.save_config_button.clicked.connect(self.save_config)
+        buttons=QHBoxLayout();buttons.setSpacing(8)
+        self.detect_local_button=QPushButton('检测本机 Ollama / 本地模型');self.detect_local_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.detect_local_button.clicked.connect(self.detect_local_models)
+        self.save_config_button=QPushButton('保存配置');self.save_config_button.clicked.connect(self.save_config)
         self.test_button=QPushButton('保存并测试连接');self.test_button.setObjectName('primary');self.test_button.clicked.connect(self.test_connection)
         self.remove_key=QPushButton('移除已保存密钥');self.remove_key.clicked.connect(self.remove_saved_key)
-        buttons.addWidget(self.save_config_button);buttons.addWidget(self.test_button);buttons.addWidget(self.remove_key);buttons.addStretch();card_layout.addLayout(buttons)
-        note=QLabel('密钥使用 Windows 本机加密保存，换电脑后需要重新填写。连接测试只发送一条短消息，不附带学习任务或历史。')
+        buttons.addWidget(self.detect_local_button);buttons.addWidget(self.save_config_button);buttons.addWidget(self.test_button);buttons.addWidget(self.remove_key);buttons.addStretch();card_layout.addLayout(buttons)
+        note=QLabel('密钥使用 Windows 本机加密保存，换电脑后需要重新填写；使用本机 Ollama / LM Studio 时无需填写密钥且对话完全留在本地。')
         note.setWordWrap(True);note.setObjectName('muted');card_layout.addWidget(note)
-        link=QLabel('<a href="https://platform.deepseek.com/api_keys">打开 DeepSeek 控制台获取 API Key →</a>')
-        link.setOpenExternalLinks(True);card_layout.addWidget(link)
+        links=QHBoxLayout();links.setSpacing(16)
+        link1=QLabel('<a href="https://platform.deepseek.com/api_keys">DeepSeek 控制台 →</a>');link1.setOpenExternalLinks(True)
+        link2=QLabel('<a href="https://ollama.com/download">下载 Ollama（免 Key 本地小模型）→</a>');link2.setOpenExternalLinks(True)
+        links.addWidget(link1);links.addWidget(link2);links.addStretch();card_layout.addLayout(links)
         layout.addWidget(card);layout.addStretch();scroll.setWidget(page);self.tabs.addTab(scroll,'模型配置')
+        self._sync_provider_combo(self.config.base_url)
+        self.provider_combo.currentIndexChanged.connect(self._on_provider_preset_changed)
         self.base_edit.textChanged.connect(self.update_config_status)
+
+    def _sync_provider_combo(self,base_url):
+        pid=detect_provider_preset(base_url)
+        idx=self.provider_combo.findData(pid)
+        if idx>=0:
+            self.provider_combo.blockSignals(True)
+            self.provider_combo.setCurrentIndex(idx)
+            self.provider_combo.blockSignals(False)
+
+    def _on_provider_preset_changed(self,*args):
+        pid=self.provider_combo.currentData()
+        preset=next((p for p in PROVIDER_PRESETS if p[0]==pid),None)
+        if not preset or pid=='custom':
+            self.update_config_status();return
+        _, _, base_url, default_model, models, _ = preset
+        if base_url:
+            self.base_edit.setText(base_url)
+        if models:
+            self.model_edit.clear()
+            self.model_edit.addItems(list(models))
+        if default_model:
+            self.model_edit.setCurrentText(default_model)
+        self.update_config_status()
+
+    def detect_local_models(self):
+        if self.client.busy or self.local_probe.busy:return False
+        self.detect_local_button.setEnabled(False)
+        self.status.setText('正在扫描本机 Ollama / LM Studio / llama.cpp…')
+        self.local_probe.scan(self.base_edit.text())
+        return True
+
+    def _on_local_models_found(self,results):
+        self.detect_local_button.setEnabled(not self.client.busy)
+        if not results:
+            self.status.setText('未检测到运行中的本地模型（Ollama / LM Studio / llama.cpp）。装好 Ollama 后运行 ollama run qwen2.5:3b 再点检测即可免 Key 使用。')
+            self.state_changed.emit();return
+        first=results[0]
+        self.base_edit.setText(first['base_url'])
+        self._sync_provider_combo(first['base_url'])
+        self.model_edit.clear()
+        self.model_edit.addItems(first['models'])
+        self.model_edit.setCurrentText(first['models'][0])
+        self.update_config_status()
+        self.status.setText(f'已发现本机 {first["label"]}（共 {len(first["models"])} 个模型，已填入 {first["models"][0]}），点击“保存并测试连接”即可免 Key 使用！')
+        self.state_changed.emit()
 
     def save_context_choice(self,checked):
         self.config.include_context=checked;self.store.save(chat=self.config.as_dict());self.update_context_label()
@@ -321,7 +384,10 @@ class ChatPanel(QWidget):
 
     def toggle_dictation(self):
         if self._speech_action=='capture':
-            self.speech.stop_recognition()
+            if self.speech.state=='downloading':
+                self.cancel_dictation()
+            else:
+                self.speech.stop_recognition()
         elif not self.speech.busy and not self.client.busy:
             self._speech_action='capture'
             if not self.speech.start_recognition():
@@ -330,8 +396,17 @@ class ChatPanel(QWidget):
 
     def cancel_dictation(self):
         if self._speech_action=='capture':
+            was_downloading=self.speech.state=='downloading'
             self.speech.cancel()
-            self.status.setText('已放弃本次语音输入。')
+            self.status.setText('已取消语音模型下载。' if was_downloading else '已放弃本次语音输入。')
+
+    def on_speech_download_progress(self,percent,message):
+        if self._speech_action=='capture':
+            self.status.setText(message)
+
+    def on_speech_model_ready(self):
+        if self._speech_action=='capture':
+            self.status.setText('离线语音模型（SenseVoice-Small）下载完成！现在点击“开始语音输入”即可说话。')
 
     def read_aloud(self,text):
         if not text or self.speech.busy:
@@ -352,9 +427,10 @@ class ChatPanel(QWidget):
 
     def on_speech_state(self,state):
         if self._speech_action:
-            messages={'starting':'正在启动 Windows 本地语音识别…',
-                'listening':'正在听。说完后点击“结束语音输入”。',
-                'finishing':'正在整理识别结果…','speaking':'正在使用 Windows 本地语音朗读…'}
+            messages={'downloading':'正在下载离线语音模型（SenseVoice-Small）…',
+                'starting':'正在打开麦克风…',
+                'listening':'正在听（本机 SenseVoice 离线识别）。说完后点击“结束语音输入”。',
+                'finishing':'正在高速识别文字…','speaking':'正在使用 Windows 本地语音朗读…'}
             if state in messages:self.status.setText(messages[state])
             if state=='idle':
                 if self._speech_action=='speech' and self.status.text()==messages['speaking']:
@@ -395,12 +471,31 @@ class ChatPanel(QWidget):
         self._has_key_cache=(url,present)
         return present
 
+    def has_model_ready(self):
+        return is_local_endpoint(self.config.base_url) or self.has_api_key()
+
+    def _update_model_badge(self):
+        if is_local_endpoint(self.config.base_url):
+            self.model_badge.setText('本地离线模型 · '+self.config.model)
+        elif self.has_api_key():
+            self.model_badge.setText(endpoint_label(self.config.base_url)+' · '+self.config.model)
+        elif self.local_responder is not None:
+            self.model_badge.setText('轻量离线陪伴（免 API）')
+        else:
+            self.model_badge.setText(endpoint_label(self.config.base_url)+' · '+self.config.model)
+
     def update_config_status(self,*args):
         self._has_key_cache=None
-        try:present=bool(self.vault.load(self.base_edit.text()))
-        except ValueError:present=False
-        self.key_status.setText(self.vault.error or ('已保存此服务的加密密钥；留空则保留。' if present else '尚未保存此服务的 API Key。'))
-        self.key_edit.setPlaceholderText('已保存，留空则保留原密钥' if present else '填写你自己的 DeepSeek API Key')
+        url=self.base_edit.text().strip()
+        if is_local_endpoint(url):
+            self.key_status.setText('当前为本机离线模型地址，无需 API Key，可直接保存并测试连接。')
+            self.key_edit.setPlaceholderText('本机服务无需填写 API Key（留空即可）')
+        else:
+            try:present=bool(self.vault.load(url))
+            except ValueError:present=False
+            self.key_status.setText(self.vault.error or ('已保存此服务的加密密钥；留空则保留。' if present else '尚未保存此服务的 API Key（不填写也可使用轻量离线陪伴模式）。'))
+            self.key_edit.setPlaceholderText('已保存，留空则保留原密钥' if present else '填写你自己的 API Key（支持 DeepSeek / 硅基流动 / 智谱等）')
+        self._update_model_badge()
 
     def save_config(self):
         try:
@@ -409,7 +504,8 @@ class ChatPanel(QWidget):
             if self.key_edit.text().strip():self.vault.save(self.key_edit.text(),config.base_url)
             self.config=config;self._has_key_cache=None
             self.store.save(chat=config.as_dict());self.key_edit.clear();self.show_key.setChecked(False)
-            self.model_badge.setText('DeepSeek · '+config.model);self.update_config_status()
+            self._sync_provider_combo(config.base_url)
+            self.update_config_status()
             self.status.setText('模型配置已保存。');self.state_changed.emit();return True
         except (OSError,ValueError):
             self.status.setText('配置无法保存，请检查服务地址、模型名称、密钥与本地目录权限。');self.state_changed.emit();return False
@@ -421,11 +517,12 @@ class ChatPanel(QWidget):
     def test_connection(self):
         if self.client.busy or not self.save_config():return False
         key=self.vault.load(self.config.base_url)
-        if not key:self.status.setText(self.vault.error or '请先填写并保存DeepSeek API Key。');return False
+        if not key and not is_local_endpoint(self.config.base_url):
+            self.status.setText(self.vault.error or '请先填写并保存 API Key，或选择本机 Ollama / LM Studio。');return False
         self._testing=True
         try:self.client.start(self.config,key,[{'role':'user','content':'请只回复：连接成功'}],probe=True)
         except ValueError as error:self._testing=False;self.status.setText(str(error));return False
-        self.status.setText('正在测试DeepSeek连接…');self.update_buttons();return True
+        self.status.setText('正在测试模型连接…');self.update_buttons();return True
 
     def refresh_conversations(self):
         self.conversations.blockSignals(True);self.conversations.clear()
@@ -470,16 +567,18 @@ class ChatPanel(QWidget):
         if self.client.busy or self._speech_action=='capture':return False
         text=str(raw_text).strip();purpose=purpose or 'chat'
         if not text:return False
-        if purpose=='chat' and self.local_command and not (self.tool_executor and self.has_api_key()):
+        if purpose=='chat' and self.local_command and not (self.tool_executor and self.has_model_ready()):
             from .desk_commands import desk_command
             action=desk_command(text,self.clock())
             if action:
                 return self.run_local_command(text,action,clear_composer=not from_quick)
         try:
             self.config.validate();key=self.vault.load(self.config.base_url)
-            if not key:
+            if not key and not is_local_endpoint(self.config.base_url):
+                if self.local_responder is not None:
+                    return self.run_local_responder(text,purpose=purpose,clear_composer=not from_quick)
                 if not from_quick:self.tabs.setCurrentIndex(2)
-                self.status.setText(self.vault.error or '请先在“模型配置”填写并保存 DeepSeek API Key。')
+                self.status.setText(self.vault.error or '请先在“模型配置”填写并保存 API Key，或切换到本地模型。')
                 self.state_changed.emit();return False
             local_context=dict(self.context())
             support_memory=''
@@ -524,10 +623,47 @@ class ChatPanel(QWidget):
             else:self.client.start(self.config,key,messages,purpose)
         except ValueError as error:self.on_error(str(error));return False
         if not from_quick:self.composer.clear()
-        self.save_timer.start();self.status.setText('正在整理学习步骤…' if purpose=='plan' else 'DeepSeek正在回答…')
+        self.save_timer.start();self.status.setText('正在整理学习步骤…' if purpose=='plan' else f'{endpoint_label(self.config.base_url)}正在回答…')
         self._memory_user_override=False
         self._support_memory_user_override=False
         self.refresh_conversations();self.render();self.update_buttons();self.sent.emit();return True
+
+    def run_local_responder(self,text,*,purpose='chat',clear_composer=True):
+        context=self.context() or {}
+        if not self.conversation_id:
+            self.conversation_id=self.chats.new_conversation(text)
+        if not self.conversation_id:
+            self.status.setText(self.chats.error);self.state_changed.emit();return False
+        turn=self.chats.start_turn(self.conversation_id,text,purpose,'离线陪伴',
+                                   session_id=context.get('session_id'),context_snapshot=context)
+        if not turn:
+            self.status.setText(self.chats.error);self.state_changed.emit();return False
+        outcome=self.local_responder(text,purpose=purpose) or {}
+        answer=str(outcome.get('answer') or '我在这里陪着你呀。')
+        receipts=list(outcome.get('receipts') or [])
+        plan=outcome.get('plan')
+        if receipts:
+            self._turn_receipts.setdefault(turn,[]).extend(receipts)
+        self._turn_id=turn
+        if clear_composer:self.composer.clear()
+        if purpose=='plan' and isinstance(plan,dict):
+            if not self.chats.save_plan(turn,plan):
+                self.finish_turn('error','',self.chats.error);return False
+            self.finish_turn('complete',answer)
+            self.load_plan(turn,plan);self.tabs.setCurrentIndex(1)
+            self.reply_for_pet.emit(f'已离线拆好 {len(plan["steps"])} 个学习步骤，\n可以先从第一步轻松开始。')
+            self.status.setText('离线学习步骤已保存，可直接修改并放到学习面板。')
+            self.sent.emit();self.state_changed.emit()
+            return True
+        self.finish_turn('complete',answer)
+        clean=parse_actions(answer)[0]
+        brief=re.sub(r'^[\s#*\-\d.]+','',clean.strip()).split('\n')[0][:85]
+        receipt_note='；'.join(r['label'] for r in receipts if not r.get('undone'))
+        self.status.setText(receipt_note or '离线陪伴回复（可在“模型配置”接入本地 Ollama 或云端 API Key 解锁完整 AI）')
+        self.reply_for_pet.emit(brief or receipt_note[:85] or '我一直陪着你呀。')
+        self.sent.emit();self.state_changed.emit()
+        if self.auto_read.isChecked() and self.isVisible():self.read_aloud(clean or receipt_note)
+        return True
 
     def run_local_command(self,text,action,*,clear_composer=True):
         context=self.context() or {}
@@ -576,16 +712,16 @@ class ChatPanel(QWidget):
         self.stop_button.setEnabled(busy);self.new_button.setEnabled(not busy and not capturing)
         self.conversations.setEnabled(not busy and not capturing)
         state=self.speech.state
-        self.dictate_button.setText({'starting':'正在启动…','listening':'结束语音输入',
+        self.dictate_button.setText({'downloading':'取消下载','starting':'正在启动…','listening':'结束语音输入',
             'finishing':'正在识别…'}.get(state,'开始语音输入') if capturing else '开始语音输入')
-        self.dictate_button.setEnabled(not busy and (not self.speech.busy or (capturing and state=='listening')))
-        self.cancel_dictation_button.setVisible(capturing)
+        self.dictate_button.setEnabled(not busy and (not self.speech.busy or (capturing and state in {'listening','downloading'})))
+        self.cancel_dictation_button.setVisible(capturing and state!='downloading')
         self.read_button.setText('停止朗读' if self._speech_action=='speech' else '朗读回复')
         self.read_button.setEnabled(self._speech_action=='speech' or (not busy and not self.speech.busy and bool(self.latest_speakable_reply())))
         self.composer.setReadOnly(busy);self.purpose.setEnabled(not busy)
         for button in self.quick_buttons:button.setEnabled(not busy and not capturing)
         if hasattr(self,'config_fields'):
-            for widget in (self.config_fields,self.save_config_button,self.test_button,self.remove_key):widget.setEnabled(not busy)
+            for widget in (self.config_fields,self.detect_local_button,self.save_config_button,self.test_button,self.remove_key):widget.setEnabled(not busy)
         if hasattr(self,'save_steps'):
             self.save_steps.setEnabled(not busy and bool(self._plan_id))
             self.apply_step.setEnabled(not busy and bool(self._plan_id) and self.steps.currentRow()>=0)
@@ -655,7 +791,7 @@ class ChatPanel(QWidget):
 
     def on_complete(self,answer,reason):
         if self._testing:
-            self._testing=False;self.status.setText('DeepSeek连接成功，可以开始聊天了。');self.update_buttons();return
+            self._testing=False;self.status.setText('模型连接成功，可以开始聊天了。');self.update_buttons();return
         if self._purpose=='plan':
             try:plan=parse_plan(answer)
             except ValueError as error:self.on_error(str(error));return
@@ -758,19 +894,19 @@ class ChatPanel(QWidget):
                 return (
                     '<div style="padding:12px 10px;">'
                     '<p style="color:#5B4117;font-size:14px;font-weight:700;margin:0 0 8px 0;">想聊点什么？</p>'
-                    '<p style="color:#6F6C62;font-size:12.5px;line-height:1.7;margin:0;">随手打字回车就能聊，也可以直接说：<br>'
-                    '· 明天下午三点提醒我开组会<br>'
-                    '· 记住我喜欢简短直接的回答<br>'
-                    '· 明天有什么安排？</p></div>'
+                    '<p style="color:#6F6C62;font-size:12.5px;line-height:1.7;margin:0;">不填 API 也能直接聊，试试这样说：<br>'
+                    '· 30分钟后提醒我喝水 / 明天下午3点开组会<br>'
+                    '· 开始专注25分钟 背单词 / 今天学了多久<br>'
+                    '· 好累呀 / 卡住了（随时点“接入 AI”连本地 Ollama 或填 Key）</p></div>'
                 )
             return (
                 '<div style="padding:20px 18px;">'
                 '<p style="color:#5B4117;font-size:15px;font-weight:700;margin:0 0 8px 0;">随时可以和猫咪聊聊</p>'
                 '<p style="color:#6F6C62;font-size:13px;line-height:1.8;margin:0;">'
-                '你可以直接问学习上的问题，或者试试这些口令：<br>'
-                '· 「明天下午三点提醒我开组会」 — 自动记入日程<br>'
-                '· 「记住我喜欢先听结论，简短一点」 — 实时调整说话风格<br>'
-                '· 点击下方快捷按钮，让猫咪帮你拆分任务或提供思路提示</p></div>'
+                '即使暂未配置大模型 API，离线陪伴与本地口令也能直接使用：<br>'
+                '· 「30分钟后提醒我喝水」「每天早上8点提醒我背单词」 — 自动设好日程提醒<br>'
+                '· 「记个待办 复习第三章」「开始专注25分钟 背单词」「今天学了多久」 — 一句话控面板<br>'
+                '· 切到「模型配置」可免 API Key 一键接入本机 Ollama / LM Studio，或填入自己的 API Key 解锁深度解题</p></div>'
             )
         return ''.join(pieces)
 
@@ -902,6 +1038,7 @@ class ChatPanel(QWidget):
             self.status.setText('已放弃本次语音输入。')
         if self._speech_action:self.speech.shutdown()
         self.memory_check.setChecked(False)
+        self.local_probe.cancel()
         self.client.stop();self.save_timer.stop();self.render_timer.stop();self._context_debounce.stop()
         if self._turn_id:self.finish_turn('stopped',self._answer)
 

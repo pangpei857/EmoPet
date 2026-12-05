@@ -52,6 +52,18 @@ def smoke_test(companion, preview):
     from PySide6.QtGui import QColor, QImage, QPainter
     from PySide6.QtTest import QTest
     from study_pet.focus import Status
+    from study_pet.cat_animation import animations
+    import time
+    pet = companion.pet
+    assert pet.isVisible() and pet.dock_bg.isVisible()
+    assert pet.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    canvas = pet.canvas
+    canvas.set_action('rest', 0)
+    assert canvas._active_clip(time.monotonic())[0] == 'rest_enter'
+    QTest.qWait(animations()['rest_enter'].milliseconds + 150)
+    assert canvas._active_clip(time.monotonic())[0] == 'rest'
+    canvas.clear_action()
+    assert canvas._active_clip(time.monotonic())[0] == 'rest_exit'
     p=companion.panel
     companion.show_panel()
     p.task.setText("读完第三章，整理三个要点")
@@ -92,6 +104,8 @@ def smoke_test(companion, preview):
 
 def main():
     parser=argparse.ArgumentParser()
+    parser.add_argument('--audio-smoke-test', action='store_true', help='Record two seconds and exercise both native inference runtimes')
+    parser.add_argument('--speech-sample', type=Path, help='Optional mono PCM16 WAV for the audio smoke test')
     parser.add_argument("--smoke-test",action="store_true")
     parser.add_argument('--vision-smoke-test',action='store_true')
     parser.add_argument('--companion-smoke-test',action='store_true')
@@ -99,6 +113,7 @@ def main():
     parser.add_argument('--music-smoke-test',action='store_true')
     parser.add_argument('--upgrade-smoke-test',action='store_true',help='Verify proactive rest, behavior records and study summaries in an isolated profile')
     parser.add_argument('--open-chat',action='store_true',help='Open the DeepSeek chat panel')
+    parser.add_argument('--live-camera', action='store_true', help='Also open a physical camera during the vision smoke test')
     parser.add_argument('--vision-fixtures',type=Path)
     parser.add_argument('--vision-profile', choices=tuple(VISION_PROFILES), default=DEFAULT_VISION_PROFILE,
                         help='Model profile used for --vision-smoke-test')
@@ -111,7 +126,7 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     apply_theme(app)
     app.setWindowIcon(pet_icon())
-    testing=args.smoke_test or args.vision_smoke_test or args.companion_smoke_test or args.chat_smoke_test or args.music_smoke_test or args.upgrade_smoke_test
+    testing=args.audio_smoke_test or args.smoke_test or args.vision_smoke_test or args.companion_smoke_test or args.chat_smoke_test or args.music_smoke_test or args.upgrade_smoke_test
     temporary=tempfile.TemporaryDirectory(prefix="momo-smoke-") if testing else None
     directory=Path(temporary.name) if temporary else (args.profile_dir.resolve() if args.profile_dir else Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)))
     directory.mkdir(parents=True,exist_ok=True)
@@ -150,7 +165,10 @@ def main():
         result={"code":0}
         def run_test():
             try:
-                if args.upgrade_smoke_test:
+                if args.audio_smoke_test:
+                    from study_pet.native_audio_smoke import run
+                    run(companion, args.preview_path, args.speech_sample)
+                elif args.upgrade_smoke_test:
                     from study_pet.upgrade_smoke import run
                     run(companion,args.preview_path)
                 elif args.music_smoke_test:
@@ -165,6 +183,9 @@ def main():
                 elif args.vision_smoke_test:
                     from study_pet.vision_smoke import run
                     run(companion,args.preview_path,args.vision_fixtures,args.vision_profile)
+                    if args.live_camera:
+                        from study_pet.vision_smoke import check_camera
+                        check_camera(companion.vision_controller, args.vision_profile, args.preview_path)
                 else:smoke_test(companion,args.preview_path)
             except Exception:
                 import traceback;traceback.print_exc();result["code"]=1
@@ -195,7 +216,7 @@ def main():
 if __name__=="__main__":
     try:sys.exit(main())
     except Exception:
-        if any(flag in sys.argv for flag in ('--smoke-test','--vision-smoke-test','--companion-smoke-test','--chat-smoke-test','--music-smoke-test','--upgrade-smoke-test')):
+        if any(flag in sys.argv for flag in ('--audio-smoke-test','--smoke-test','--vision-smoke-test','--companion-smoke-test','--chat-smoke-test','--music-smoke-test','--upgrade-smoke-test')):
             raise
         logging.exception("桌宠启动失败")
         from PySide6.QtWidgets import QMessageBox

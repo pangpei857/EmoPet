@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .chat_core import ChatConfig, parse_actions
+from .chat_core import ChatConfig, is_local_endpoint, parse_actions
 from .chat_network import ChatClient
 from .secrets import KeyVault
 
@@ -131,7 +131,7 @@ class MemoryExtractor(QObject):
             key = self.vault.load(config.base_url)
         except ValueError:
             return False
-        if not key:
+        if not key and not is_local_endpoint(config.base_url):
             return False
 
         turns = list(self._pending)

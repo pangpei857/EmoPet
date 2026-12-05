@@ -11,6 +11,52 @@ DEFAULT_MODEL='deepseek-flash'
 MAX_INPUT=6000
 MAX_ANSWER=48000
 
+# (id, display_label, base_url, default_model, models, requires_key)
+PROVIDER_PRESETS=(
+    ('deepseek','DeepSeek 官方','https://api.deepseek.com','deepseek-chat',('deepseek-chat','deepseek-flash','deepseek-reasoner','deepseek-v4-pro'),True),
+    ('siliconflow','硅基流动 SiliconFlow（含免费模型）','https://api.siliconflow.cn/v1','Qwen/Qwen2.5-7B-Instruct',('Qwen/Qwen2.5-7B-Instruct','Qwen/Qwen2.5-14B-Instruct','deepseek-ai/DeepSeek-V3'),True),
+    ('bigmodel','智谱 BigModel（含免费模型）','https://open.bigmodel.cn/api/paas/v4','glm-4-flash',('glm-4-flash','glm-4-air','glm-4-plus'),True),
+    ('ollama','本地 Ollama（免 API Key · 离线）','http://127.0.0.1:11434/v1','qwen2.5:3b',('qwen2.5:3b','qwen2.5:1.5b','qwen3:4b','llama3.2:3b'),False),
+    ('lmstudio','本地 LM Studio / llama.cpp（免 API Key · 离线）','http://127.0.0.1:1234/v1','local-model',('local-model','qwen2.5-3b-instruct','qwen3-4b'),False),
+    ('custom','自定义 OpenAI 兼容接口','','',(),True),
+)
+
+
+def is_local_endpoint(base):
+    """Return True only for loopback hosts where local OpenAI-compatible servers need no API key."""
+    try:
+        parsed=urlsplit(str(base or '').strip())
+        host=(parsed.hostname or '').lower().strip('[]')
+    except ValueError:
+        return False
+    return parsed.scheme in {'http','https'} and host in {'localhost','127.0.0.1','::1'}
+
+
+def detect_provider_preset(base):
+    raw=str(base or '').strip().rstrip('/').lower()
+    if not raw:return 'deepseek'
+    try:
+        parsed=urlsplit(raw)
+        host=(parsed.hostname or '').lower().strip('[]')
+        port=parsed.port
+    except ValueError:
+        return 'custom'
+    if host.endswith('deepseek.com'):return 'deepseek'
+    if 'siliconflow' in host:return 'siliconflow'
+    if 'bigmodel.cn' in host:return 'bigmodel'
+    if host in {'localhost','127.0.0.1','::1'}:
+        if port==11434:return 'ollama'
+        if port in {1234,8080}:return 'lmstudio'
+        return 'ollama'
+    return 'custom'
+
+
+def endpoint_label(base):
+    preset=detect_provider_preset(base)
+    if is_local_endpoint(base):
+        return '本地离线模型'
+    return {'deepseek':'DeepSeek','siliconflow':'硅基流动','bigmodel':'智谱'}.get(preset,'自定义模型')
+
 
 def chat_endpoint(base):
     value=str(base).strip().rstrip('/')

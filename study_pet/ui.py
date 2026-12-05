@@ -2129,6 +2129,19 @@ class Companion:
             'planned_minutes':s.duration//60 if active else self.panel.duration.value(),
             'remaining_seconds':s.display_seconds if active else 0}
 
+    def respond_offline_chat(self, text, purpose='chat'):
+        from .local_chat import respond_offline
+        return respond_offline(
+            text,
+            purpose=purpose,
+            context=self.chat_context(),
+            today_stats=self.store.today(),
+            now=self.history.clock(),
+            persona=self.persona,
+            tool_executor=self.tool_runner.execute,
+            local_command=self.execute_desk_command,
+        )
+
     def ensure_chat_panel(self):
         if self.chat_panel is None:
             from .chat_ui import ChatPanel
@@ -2139,6 +2152,7 @@ class Companion:
                 schedule_context=lambda:self.schedule.prompt_context(self.history.clock()),
                 persona_context=lambda:self.persona.prompt_block() if self.long_memory.enabled else '',
                 auto_schedule=self.execute_auto_schedule,local_command=self.execute_desk_command,
+                local_responder=self.respond_offline_chat,
                 tool_executor=self.tool_runner.execute,undo_executor=self.undo_chat_receipt,
                 clock=lambda:self.history.clock())
             self.chat_panel.setWindowIcon(pet_icon())

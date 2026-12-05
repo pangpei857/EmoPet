@@ -271,11 +271,11 @@ class QuickChatPopup(_FloatingCard):
         banner_layout = QHBoxLayout(self.key_banner)
         banner_layout.setContentsMargins(8, 5, 8, 5)
         banner_layout.setSpacing(6)
-        banner_text = QLabel('未配 DeepSeek Key（记待办/偏好本地可用）')
+        banner_text = QLabel('当前为离线陪伴模式（聊天 / 待办 / 提醒 / 专注均可用）')
         banner_text.setObjectName('quickHint')
         banner_text.setWordWrap(True)
         banner_layout.addWidget(banner_text, 1)
-        self.config_button = QPushButton('去配置')
+        self.config_button = QPushButton('接入 AI')
         self.config_button.setObjectName('quickChip')
         self.config_button.clicked.connect(self._open_config)
         banner_layout.addWidget(self.config_button)
@@ -396,7 +396,7 @@ class QuickChatPopup(_FloatingCard):
         else:
             scroll.setValue(previous)
 
-        self.key_banner.setVisible(not self.chat_panel.has_api_key())
+        self.key_banner.setVisible(not self.chat_panel.has_model_ready())
 
         while self.receipt_layout.count():
             child = self.receipt_layout.takeAt(0).widget()

@@ -1,7 +1,7 @@
 """Local-first summaries; remote generation only follows an explicit user action."""
 from PySide6.QtCore import QObject,Signal
 
-from .chat_core import ChatConfig
+from .chat_core import ChatConfig,is_local_endpoint
 from .chat_network import ChatClient
 from .chat_store import ChatStore
 from .history import local_day
@@ -52,7 +52,8 @@ class SummaryService(QObject):
         config=ChatConfig.from_dict(self.store.get('chat',{}));config.thinking=False
         try:
             config.validate();vault=KeyVault(self.store.path.parent);key=vault.load(config.base_url)
-            if not key:raise ValueError(vault.error or '请先在学习对话的模型配置中保存DeepSeek API Key。')
+            if not key and not is_local_endpoint(config.base_url):
+                raise ValueError(vault.error or '请先在学习对话的模型配置中保存 API Key，或切换到本地模型。')
             messages,ids=summary_messages(record['facts'])
             self._request=(scope,str(target),record['facts_hash'],ids,config.model)
             self.history.save_ai_summary(scope,str(target),record['facts_hash'],status='pending',model=config.model)

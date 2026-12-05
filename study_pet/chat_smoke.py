@@ -21,11 +21,23 @@ def run(companion,preview=None):
     c=companion;c.panel.task.setText('复习第三章，弄懂三个关键概念');c.panel.duration.setValue(30)
     c.show_chat();p=c.chat_panel
     assert c.vision_controller is None
+    assert not p.has_model_ready()
+    assert p.send_text('我好累呀学不动了', from_quick=True)
+    assert p.chats.turns(p.conversation_id)[-1]['answer']
+    assert p.send_text('30分钟后提醒我喝水', from_quick=True)
+    assert any(item['title']=='喝水' for item in c.schedule.items(status='open'))
+    previous_conversations = p.chats.conversations()
+    ollama = p.provider_combo.findData('ollama')
+    assert ollama >= 0
+    p.provider_combo.setCurrentIndex(ollama)
+    p.detect_local_button.click()
+    wait_for(lambda: p.detect_local_button.isEnabled() and not p.local_probe.busy)
+    assert '本机' in p.status.text() or '本地模型' in p.status.text()
     assert QSslSocket.supportsSsl(),'Qt HTTPS backend missing'
     with local_model() as (server,base):
         p.base_edit.setText(base);p.key_edit.setText('test-key-not-a-real-secret');assert p.save_config()
         assert p.test_connection();wait_for(lambda:not p.client.busy)
-        assert not p.chats.conversations(),'Connection probe must not create a conversation'
+        assert p.chats.conversations() == previous_conversations,'Connection probe must not create a conversation'
         p.composer.setPlainText('我准备复习第三章，应该从哪里开始？');assert p.send();wait_for(lambda:not p.client.busy)
         assert ANSWER in p.transcript.toPlainText()
         assert 'TEST_REASONING' not in p.transcript.toPlainText()

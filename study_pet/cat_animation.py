@@ -139,15 +139,7 @@ def portrait():
 
 
 def pet_icon():
-    image = portrait()
-    image = image.copy(animations()["idle"].reference_rect(QRectF(image.rect())).toRect())
-    edge = max(image.width(), image.height())
-    pixmap = QPixmap(edge, edge)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.drawImage((edge - image.width()) // 2, (edge - image.height()) // 2, image)
-    painter.end()
-    return QIcon(pixmap)
+    return QIcon(str(ASSETS.parent / "cat.ico"))
 
 
 def _draw_eyes(painter, sheet, source, target, eyes, gaze):
